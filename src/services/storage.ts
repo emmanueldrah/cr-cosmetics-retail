@@ -166,6 +166,31 @@ async function hydrateLocalState() {
   cachedState = structuredClone(EMPTY_STATE)
 }
 
+async function hydrateReadModels(state: AppState): Promise<AppState> {
+  try {
+    const [catalogResponse, salesResponse] = await Promise.all([
+      fetch('/api/catalog?limit=250', { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) }),
+      fetch('/api/sales?limit=100', { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) }),
+    ])
+    const catalog = catalogResponse.ok ? await catalogResponse.json() as { items?: Array<{ variantId: string; stock: number; retailPrice: number; active: boolean }> } : null
+    const sales = salesResponse.ok ? await salesResponse.json() as { items?: Array<Omit<Sale, 'items'>> } : null
+    const catalogById = new Map((catalog?.items || []).map((item) => [item.variantId, item]))
+    return {
+      ...state,
+      products: state.products.map((product) => ({
+        ...product,
+        variants: product.variants.map((variant) => {
+          const remote = catalogById.get(variant.id)
+          return remote ? { ...variant, stock: remote.stock, retailPrice: remote.retailPrice } : variant
+        }),
+      })),
+      sales: (sales?.items || []).map((sale) => ({ ...sale, items: [] })),
+    }
+  } catch {
+    return state
+  }
+}
+
 export function initializeStorage(): Promise<void> {
   if (initialization) return initialization
   try {
@@ -205,7 +230,7 @@ export function initializeStorage(): Promise<void> {
       }
       if (remote.state?.version === STATE_VERSION) {
         const normalized = normalizeState(remote.state)
-        writeLocalState(normalized)
+        writeLocalState(await hydrateReadModels(normalized))
         localDirty = false
       } else {
         const seeded = await loadSeedState()
@@ -328,6 +353,34 @@ export function completeSale(sale: Omit<Sale, 'id' | 'receiptNumber' | 'status' 
       syncQueue: sale.offline ? [queue, ...s.syncQueue] : s.syncQueue,
     }
   })
+}
+
+/** Completes a sale through Neon. Price and stock are calculated atomically by
+ * the database; the browser never decides whether stock is available. */
+export async function completeSaleRemote(sale: Omit<Sale, 'id' | 'receiptNumber' | 'status' | 'syncStatus'>): Promise<AppState> {
+  const response = await fetch('/api/sales', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ items: sale.items, customerName: sale.customerName, discount: sale.discount, tax: sale.tax, payment: sale.payment }),
+  })
+  const payload = await response.json().catch(() => null) as {
+    error?: string
+    sale?: Omit<Sale, 'items'>
+    stock?: Array<{ variantId: string; stock: number }>
+  } | null
+  if (!response.ok || !payload?.sale || !payload.stock) throw new Error(payload?.error || 'The sale could not be completed.')
+  const quantities = new Map(payload.stock.map((entry) => [entry.variantId, entry.stock]))
+  const next: AppState = {
+    ...loadState(),
+    products: loadState().products.map((product) => ({
+      ...product,
+      variants: product.variants.map((variant) => quantities.has(variant.id) ? { ...variant, stock: quantities.get(variant.id)! } : variant),
+    })),
+    sales: [{ ...payload.sale, items: sale.items }, ...loadState().sales],
+    cart: [],
+  }
+  writeLocalState(next)
+  return next
 }
 
 export function addInventoryMovement(

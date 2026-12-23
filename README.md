@@ -19,7 +19,7 @@ Every browser starts signed out. There are no deployed default passwords or PINs
 
 Create the initial administrator by setting `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (at least 14 unique characters), and optionally `BOOTSTRAP_ADMIN_NAME` in Vercel before the first deployment. The function creates this account only if the database has no users. Remove `BOOTSTRAP_ADMIN_PASSWORD` after first successful sign-in.
 
-Cashier PIN login is deliberately disabled until the POS uses dedicated server-side sale and stock transaction endpoints. Do not create cashier accounts for the current whole-store-state API.
+Cashier PIN login remains disabled. Cashier accounts use the secure standard sign-in and complete sales through an atomic server-side stock transaction.
 
 ## Main routes
 
@@ -41,8 +41,9 @@ Set these Vercel environment variables for **Production**, **Preview**, and **De
 - `BOOTSTRAP_ADMIN_EMAIL`: initial administrator email.
 - `BOOTSTRAP_ADMIN_PASSWORD`: unique 14+ character initial password; remove after bootstrap.
 - `BOOTSTRAP_ADMIN_NAME`: optional initial administrator display name.
+- `BOOTSTRAP_ORGANIZATION_NAME`: optional initial organization name.
 
-Never prefix server secrets with `VITE_`; that would expose them to the browser. The API exposes `GET /api/health`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/session`, administrator-only `GET`/`POST /api/admin/users`, and authenticated `GET`/`PUT /api/state`.
+Never prefix server secrets with `VITE_`; that would expose them to the browser. The API exposes normalized catalog and sales endpoints with atomic stock deduction, cursor pagination, tenant isolation, and cross-instance Neon rate limits, alongside the authenticated workspace API.
 
 ## Barcode labels and printing
 
@@ -60,6 +61,10 @@ npm run build
 ```
 
 The production bundle is created in `dist/`.
+
+## Capacity verification
+
+The Vercel/Neon architecture is designed for concurrent users, but capacity must be demonstrated against a staging database before a 10,000-user claim. [`scripts/load/k6-retail.js`](scripts/load/k6-retail.js) is a safe read-load harness. Install k6 separately, use a staging deployment and test account only, then set `BASE_URL`, `TEST_EMAIL`, `TEST_PASSWORD`, and optionally `VUS=10000` and `DURATION=2m`.
 
 ## Deployment (Vercel)
 

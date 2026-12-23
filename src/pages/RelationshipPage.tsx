@@ -747,6 +747,10 @@ function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
             {mode === 'staff' ? (
               <select className="u-input" value={extra} onChange={(e) => setExtra(e.target.value)}>
                 <option>Manager</option>
+                <option>Cashier</option>
+                <option>Beauty Consultant</option>
+                <option>Inventory Staff</option>
+                <option>Accountant</option>
                 <option>Super Admin</option>
                 <option>Administrator</option>
               </select>

@@ -18,7 +18,7 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
-import { loadState, saveCart, holdCart, completeSale } from '../services/storage'
+import { loadState, saveCart, holdCart, completeSaleRemote } from '../services/storage'
 import type { CartLine, Product } from '../types/domain'
 import ProductThumb from '../components/ProductThumb'
 
@@ -44,6 +44,7 @@ export default function POSPage() {
   const [customer, setCustomer] = useState('')
   const [reference, setReference] = useState('')
   const [offline, setOffline] = useState(!navigator.onLine)
+  const [submittingSale, setSubmittingSale] = useState(false)
 
   useEffect(() => {
     barcodeRef.current?.focus()
@@ -145,8 +146,11 @@ export default function POSPage() {
   const total = cart.reduce((sum, line) => sum + line.price * line.quantity, 0)
   const change = Math.max(0, (Number(received) || 0) - total)
 
-  const confirm = () => {
-    const result = completeSale({
+  const confirm = async () => {
+    if (submittingSale || offline) return
+    setSubmittingSale(true)
+    try {
+    const result = await completeSaleRemote({
       createdAt: new Date().toISOString(),
       cashier: state.user?.name || 'CR Admin',
       customerName: customer || undefined,
@@ -156,11 +160,15 @@ export default function POSPage() {
       tax: 0,
       total,
       payment: { method, amount: method === 'Cash' ? Number(received) || total : total, reference: reference || undefined },
-      offline,
     })
     setState(result)
     setComplete(true)
     setPayment(false)
+    } catch (reason) {
+      setScanMessage(reason instanceof Error ? reason.message : 'The sale could not be completed.')
+    } finally {
+      setSubmittingSale(false)
+    }
   }
 
   if (complete) {
@@ -564,10 +572,10 @@ export default function POSPage() {
               <button
                 type="button"
                 className="u-btn u-btn-primary"
-                disabled={method === 'Cash' ? Number(received) < total : !reference.trim()}
+                disabled={submittingSale || offline || (method === 'Cash' ? Number(received) < total : !reference.trim())}
                 onClick={confirm}
               >
-                Confirm payment
+                {offline ? 'Connection required' : submittingSale ? 'Completing…' : 'Confirm payment'}
               </button>
             </div>
           </section>
