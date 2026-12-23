@@ -14,12 +14,11 @@ import {
 
 export const seedProducts = liveProducts
 
-const primaryAdmin = liveStaff.find((member) => member.role === 'Super Admin') ?? liveStaff[0]
-
 export function createSeedState(): AppState {
  return {
-  version: 3,
-  user: primaryAdmin ? { id: primaryAdmin.id, name: primaryAdmin.name, role: 'Super Admin' } : null,
+  version: 4,
+  // A fresh browser starts signed out; staff sign in on /login or /cashier-login.
+  user: null,
   store: liveStore,
   cart: [],
   heldSales: [],

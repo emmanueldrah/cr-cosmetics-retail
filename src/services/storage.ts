@@ -3,7 +3,10 @@ import type { AppState, CartLine, HeldSale, Sale, StaffMember, StoreNotification
 const KEY = 'cr-cosmetics-app-v1'
 const PROFILES_KEY = 'cr-cosmetics-profiles-v1'
 const API_STATE_URL = '/api/state'
-const STATE_VERSION = 3
+const STATE_VERSION = 4
+// The Vercel deployment is a static site with no API. Only probe/sync the local
+// Node API in dev, or when a production build opts in explicitly.
+const API_SYNC_ENABLED = import.meta.env.DEV || import.meta.env.VITE_API_SYNC === 'true'
 const EMPTY_STATE: AppState = {
   version: STATE_VERSION,
   user: null,
@@ -30,6 +33,10 @@ let remoteWritePending = false
 let initialization: Promise<void> | undefined
 let seedState: AppState | undefined
 let cachedState: AppState | undefined
+// 'available' only when a real JSON backend answers /api/state. Static hosting
+// (e.g. the Vercel deployment) has no API, so persistence stays browser-local
+// and the app makes no doomed background requests.
+let backendStatus: 'unknown' | 'available' | 'unavailable' = 'unknown'
 
 async function loadSeedState(): Promise<AppState> {
   if (!seedState) {
@@ -77,7 +84,7 @@ export function saveUserProfileRecord(user: User, syncRemote = true) {
       updatedAt: user.updatedAt,
     }
     localStorage.setItem(PROFILES_KEY, JSON.stringify(map))
-    if (syncRemote) {
+    if (syncRemote && backendStatus === 'available') {
       localRevision += 1
       queueRemoteWrite()
     }
@@ -158,6 +165,10 @@ function scheduleRemoteWrite(delay = 180) {
 
 async function flushRemoteWrite() {
   if (remoteWriteInFlight || !remoteWritePending) return
+  if (backendStatus !== 'available') {
+    remoteWritePending = false
+    return
+  }
   remoteWritePending = false
   remoteWriteInFlight = true
   let succeeded = false
@@ -168,6 +179,10 @@ async function flushRemoteWrite() {
       body: JSON.stringify({ state: loadState(), profiles: loadSavedProfiles() }),
       signal: AbortSignal.timeout(5000),
     })
+    if (response.status === 404 || response.status === 405 || response.status === 501) {
+      backendStatus = 'unavailable'
+      return
+    }
     if (!response.ok) throw new Error(`Backend save failed (${response.status}).`)
     succeeded = true
   } catch {
@@ -179,22 +194,51 @@ async function flushRemoteWrite() {
 }
 
 function queueRemoteWrite() {
+  if (backendStatus !== 'available') return
   remoteWritePending = true
   scheduleRemoteWrite()
+}
+
+async function hydrateLocalState() {
+  try {
+    const local = localStorage.getItem(KEY)
+    if (!local || (JSON.parse(local) as Partial<AppState>).version !== STATE_VERSION) {
+      writeLocalState(await loadSeedState())
+    } else {
+      cachedState = normalizeState(JSON.parse(local) as Partial<AppState>)
+    }
+  } catch {
+    writeLocalState(await loadSeedState())
+  }
 }
 
 export function initializeStorage(): Promise<void> {
   if (initialization) return initialization
   const startingRevision = localRevision
-  window.addEventListener('online', () => queueRemoteWrite())
   initialization = (async () => {
+    if (!API_SYNC_ENABLED) {
+      backendStatus = 'unavailable'
+      await hydrateLocalState()
+      return
+    }
+    window.addEventListener('online', () => queueRemoteWrite())
     try {
-      const response = await fetch(API_STATE_URL, { signal: AbortSignal.timeout(1200) })
-      if (!response.ok) throw new Error(`Backend hydration failed (${response.status}).`)
+      const response = await fetch(API_STATE_URL, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(2000),
+      })
+      const contentType = response.headers.get('content-type') || ''
+      if (!response.ok || !contentType.includes('application/json')) {
+        throw new Error(`Backend unavailable (${response.status}).`)
+      }
       const remote = (await response.json()) as {
         state?: Partial<AppState> | null
         profiles?: Record<string, Partial<User>>
       }
+      if (!remote || typeof remote !== 'object' || !('state' in remote)) {
+        throw new Error('Backend returned an unexpected response.')
+      }
+      backendStatus = 'available'
       if (localRevision !== startingRevision) {
         queueRemoteWrite()
         return
@@ -214,17 +258,8 @@ export function initializeStorage(): Promise<void> {
         queueRemoteWrite()
       }
     } catch {
-      try {
-        const local = localStorage.getItem(KEY)
-        if (!local || (JSON.parse(local) as Partial<AppState>).version !== STATE_VERSION) {
-          writeLocalState(await loadSeedState())
-          queueRemoteWrite()
-        } else {
-          cachedState = normalizeState(JSON.parse(local) as Partial<AppState>)
-        }
-      } catch {
-        writeLocalState(await loadSeedState())
-      }
+      backendStatus = 'unavailable'
+      await hydrateLocalState()
     }
   })()
   return initialization
@@ -432,6 +467,7 @@ export function updateCurrentUserProfile(patch: Partial<User>, actionLabel = 'Pr
  */
 export async function uploadProfileAvatar(userId: string, dataUrl: string): Promise<string> {
   try {
+    if (backendStatus !== 'available') throw new Error('Offline avatar mode')
     const response = await fetch(`/api/profile/avatar/${encodeURIComponent(userId)}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -450,17 +486,19 @@ export async function uploadProfileAvatar(userId: string, dataUrl: string): Prom
       }
     }
   } catch {
-    // Offline or older backend: fall through to local data URL persistence.
+    // Offline or static hosting: fall through to local data URL persistence.
   }
   updateCurrentUserProfile({ avatar: dataUrl }, 'Profile photo updated')
   return dataUrl
 }
 
 export async function removeProfileAvatar(userId: string): Promise<void> {
-  try {
-    await fetch(`/api/profile/avatar/${encodeURIComponent(userId)}`, { method: 'DELETE' })
-  } catch {
-    // Still clear locally even if backend is unreachable.
+  if (backendStatus === 'available') {
+    try {
+      await fetch(`/api/profile/avatar/${encodeURIComponent(userId)}`, { method: 'DELETE' })
+    } catch {
+      // Still clear locally even if backend is unreachable.
+    }
   }
   updateCurrentUserProfile({ avatar: undefined }, 'Profile photo removed')
 }

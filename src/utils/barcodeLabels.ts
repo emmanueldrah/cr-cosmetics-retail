@@ -24,7 +24,7 @@ export interface LabelStyleMeta {
 export const LABEL_STYLES: LabelStyleMeta[] = [
   { id: 'classic', name: 'Classic', tagline: 'Clean rule & balanced layout' },
   { id: 'price-tag', name: 'Price tag', tagline: 'Bold inverted price pill' },
-  { id: 'boutique', name: 'Boutique', tagline: 'Minimal airy cosmetics look' },
+  { id: 'boutique', name: 'Boutique', tagline: 'Minimal airy editorial look' },
   { id: 'shelf-talker', name: 'Shelf edge', tagline: 'Header bar & hero price' },
 ]
 
@@ -72,7 +72,7 @@ export const LABEL_PRESETS: Record<LabelPresetId, LabelPreset> = {
     previewScale: 2.35,
     pageCssSize: '30mm 20mm',
     scannabilityNote:
-      'Mini labels run at ~76% X-dimension, below the GS1 80% minimum (0.264 mm), so scanners may struggle. Use a 300 DPI thermal printer, test-scan one label, and choose 35 × 25 or 40 × 30 mm stock where possible.',
+      'Mini labels run below the GS1 80% X-dimension minimum (0.264 mm), so scanners may struggle. Use a 300 DPI thermal printer, test-scan one label, and choose 35 × 25 or 40 × 30 mm stock where possible.',
   },
   'roll-35x25': {
     id: 'roll-35x25',
@@ -242,17 +242,12 @@ export interface ScanReadiness {
 }
 
 /**
- * Estimates EAN-13 module width (X-dimension) from the horizontal space on the
- * physical label. Full EAN-13 including quiet zones spans 113 modules; nominal
- * 100% is 0.33 mm. A long two-line product name can reduce the rendered width
- * slightly, so treat this as the upper bound for the preset. Compact bar height
- * is noted separately in the print dialog; these are retail shelf-label bars,
- * not full-height GS1 logistics symbols.
+ * Classifies an EAN-13 module width (X-dimension in mm) against GS1 sizing:
+ * 100% nominal is 0.33 mm and 80% minimum is 0.264 mm. This covers the
+ * X-dimension only; label bars use a compact, height-truncated retail profile
+ * rather than a full-height GS1 logistics symbol, so a test scan is advised.
  */
-export function getScanReadiness(presetId: LabelPresetId): ScanReadiness {
-  const preset = LABEL_PRESETS[presetId]
-  const availableWidthMm = Math.max(10, preset.widthMm - preset.horizontalPadMm * 2)
-  const xDimensionMm = availableWidthMm / 113
+export function getScanReadinessForXDimension(xDimensionMm: number): ScanReadiness {
   const magnificationPct = Math.round((xDimensionMm / 0.33) * 100)
   if (magnificationPct >= 95) {
     return { xDimensionMm, magnificationPct, tier: 'optimal', label: 'X-dim nominal' }
@@ -261,6 +256,18 @@ export function getScanReadiness(presetId: LabelPresetId): ScanReadiness {
     return { xDimensionMm, magnificationPct, tier: 'good', label: 'X-dim above 80% min' }
   }
   return { xDimensionMm, magnificationPct, tier: 'compact', label: 'X-dim below 80% min' }
+}
+
+/**
+ * Fallback estimate of EAN-13 module width from the label's usable horizontal
+ * space (113 modules including quiet zones). The print dialog measures the
+ * rendered barcode for the active template and style; this estimate is only
+ * used before the hidden measurement probe has rendered.
+ */
+export function getScanReadiness(presetId: LabelPresetId): ScanReadiness {
+  const preset = LABEL_PRESETS[presetId]
+  const availableWidthMm = Math.max(10, preset.widthMm - preset.horizontalPadMm * 2)
+  return getScanReadinessForXDimension(availableWidthMm / 113)
 }
 
 export interface LabelItem {

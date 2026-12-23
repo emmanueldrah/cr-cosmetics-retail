@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CheckCircle2, Info, Printer, ScanBarcode, X } from 'lucide-react'
 import {
@@ -7,6 +7,7 @@ import {
   clampLabelOffset,
   getLabelsPerSheet,
   getScanReadiness,
+  getScanReadinessForXDimension,
   LABEL_PRESET_GROUPS,
   LABEL_PRESETS,
   LABEL_STYLES,
@@ -16,6 +17,7 @@ import {
   type LabelPresetId,
   type LabelStyleId,
 } from '../utils/barcodeLabels'
+import { getBarcodeSymbology } from '../utils/barcode'
 import { BarcodeLabel, LabelPageView } from './BarcodeLabel'
 
 const PREFS_KEY = 'cr-barcode-label-prefs'
@@ -84,7 +86,46 @@ export default function BarcodePrintDialog({ items, storeName, onClose, title }:
   const activeStyle = options.style ?? preset.defaultStyle
   const isSheet = preset.kind === 'sheet'
   const labelsPerSheet = getLabelsPerSheet(options.preset)
-  const scanInfo = useMemo(() => getScanReadiness(options.preset), [options.preset])
+  const measuredProbeRef = useRef<HTMLDivElement>(null)
+  const [measuredXDimMm, setMeasuredXDimMm] = useState<number | null>(null)
+
+  const symbologyState = useMemo(() => {
+    let ean13 = 0
+    let code128 = 0
+    for (const item of items) {
+      const symbology = getBarcodeSymbology(item.barcode)
+      if (symbology === 'EAN-13') ean13 += 1
+      else if (symbology === 'Code 128') code128 += 1
+    }
+    if (code128 === 0) return 'ean13'
+    return ean13 === 0 ? 'code128' : 'mixed'
+  }, [items])
+
+  // Measure the actual rendered EAN-13 module width for the active template,
+  // layout variables and style. `meet` scaling can make the barcode
+  // height-constrained, so width-only estimates can be slightly optimistic.
+  useLayoutEffect(() => {
+    if (symbologyState !== 'ean13' || !measuredProbeRef.current) {
+      setMeasuredXDimMm(null)
+      return
+    }
+    const svg = measuredProbeRef.current.querySelector<SVGSVGElement>('svg.barcode-svg')
+    const viewBox = svg?.viewBox.baseVal
+    if (!svg || !viewBox || viewBox.width !== 113) {
+      setMeasuredXDimMm(null)
+      return
+    }
+    const rect = svg.getBoundingClientRect()
+    const scale = Math.min(rect.width / viewBox.width, rect.height / viewBox.height)
+    setMeasuredXDimMm(Number.isFinite(scale) && scale > 0 ? scale * (25.4 / 96) : null)
+  }, [symbologyState, options, items])
+
+  const scanInfo = useMemo(() => {
+    if (symbologyState === 'ean13' && measuredXDimMm) {
+      return getScanReadinessForXDimension(measuredXDimMm)
+    }
+    return getScanReadiness(options.preset)
+  }, [symbologyState, measuredXDimMm, options.preset])
 
   useEffect(() => {
     document.body.classList.add('barcode-print-open')
@@ -322,10 +363,23 @@ export default function BarcodePrintDialog({ items, storeName, onClose, title }:
                   {isSheet ? 'A4 sheet' : 'Roll output'}
                 </button>
               </div>
-              <span className={`barcode-scan-pill tier-${scanInfo.tier}`}>
-                {scanInfo.tier === 'compact' ? <ScanBarcode size={12} /> : <CheckCircle2 size={12} />}
-                {scanInfo.xDimensionMm.toFixed(2)} mm · {scanInfo.magnificationPct}% · {scanInfo.label}
-              </span>
+              {symbologyState === 'ean13' ? (
+                <span
+                  className={`barcode-scan-pill tier-${scanInfo.tier}`}
+                  title="EAN-13 X-dimension for this template and style. Bars use a compact, height-truncated retail profile — test-scan one label with your POS scanner."
+                >
+                  {scanInfo.tier === 'compact' ? <ScanBarcode size={12} /> : <CheckCircle2 size={12} />}
+                  {scanInfo.xDimensionMm.toFixed(3)} mm · {scanInfo.magnificationPct}% · {scanInfo.label}
+                </span>
+              ) : (
+                <span
+                  className="barcode-scan-pill tier-good"
+                  title="Code 128 module width depends on code length. Test-scan one label with your POS scanner."
+                >
+                  <ScanBarcode size={12} />
+                  {symbologyState === 'mixed' ? 'Mixed EAN-13 / Code 128 · test-scan' : 'Code 128 · test-scan'}
+                </span>
+              )}
             </div>
 
             <div className="barcode-preview-scroll">
@@ -402,8 +456,8 @@ export default function BarcodePrintDialog({ items, storeName, onClose, title }:
                 <span>
                   {preset.scannabilityNote ? `${preset.scannabilityNote} ` : ''}
                   Set scale to <b>100% / Actual size</b>, margins <b>None</b>, and enable <b>Background graphics</b> so
-                  inverted price pills and header bars print solid black. Bars use compact retail height — test-scan one
-                  label with your POS scanner before a full run.
+                  inverted price pills and header bars print solid black. Bars use a compact, height-truncated retail
+                  profile — test-scan one label with your POS scanner before a full run.
                 </span>
               </div>
             </div>
@@ -423,6 +477,12 @@ export default function BarcodePrintDialog({ items, storeName, onClose, title }:
           </button>
         </footer>
       </div>
+
+      {symbologyState === 'ean13' && sampleItem ? (
+        <div className="barcode-measure-probe" ref={measuredProbeRef} aria-hidden="true">
+          <BarcodeLabel item={sampleItem} options={options} storeName={storeName} />
+        </div>
+      ) : null}
 
       {createPortal(
         <div className="barcode-print-portal" aria-hidden="true">
