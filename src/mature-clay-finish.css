@@ -1,0 +1,153 @@
+:root{
+  --clay-base:#E3DCCF;
+  --clay-surface:#E3DCCF;
+  --clay-ink:#332F28;
+  --clay-muted:#665F53;
+  --clay-line:rgba(91,79,61,.18);
+  --clay-terracotta:#956149;
+  --clay-moss:#596A50;
+  --clay-shadow:#C4BBAA;
+  --clay-light:#FFFDF7;
+  --clay-raised:7px 7px 15px var(--clay-shadow),-7px -7px 15px var(--clay-light);
+  --clay-inset:inset 4px 4px 8px var(--clay-shadow),inset -4px -4px 8px var(--clay-light);
+}
+
+body{color:var(--clay-ink);background:var(--clay-base)}
+.app-shell:not(.dashboard-shell){--shell-ink:var(--clay-ink);--shell-muted:var(--clay-muted);--shell-canvas:var(--clay-base);--shell-surface:var(--clay-base);--shell-purple:var(--clay-base);--shell-line:var(--clay-line);--shell-shadow:var(--clay-raised);background:var(--clay-base)!important;color:var(--clay-ink)!important}
+.app-shell .main-area,.app-shell .page-content,.dashboard-shell .main-area,.dashboard-shell .page-content{background:var(--clay-base)!important}
+.app-shell:not(.dashboard-shell) .sidebar,.dashboard-shell .sidebar{background:var(--clay-base)!important;color:var(--clay-ink)!important;box-shadow:var(--clay-raised)!important}
+.app-shell:not(.dashboard-shell) .brand-row,.dashboard-shell .brand-row{border-color:var(--clay-line)!important}
+.app-shell:not(.dashboard-shell) .brand-mark,.dashboard-shell .brand-mark,.app-shell:not(.dashboard-shell) .collapse-btn,.app-shell:not(.dashboard-shell) .mobile-menu{background:var(--clay-base)!important;color:var(--clay-moss)!important;box-shadow:var(--clay-raised)!important}
+.app-shell:not(.dashboard-shell) .brand-name,.dashboard-shell .brand-name{color:var(--clay-ink)!important}
+.app-shell:not(.dashboard-shell) .brand-store,.dashboard-shell .brand-store{color:var(--clay-muted)!important}
+.app-shell:not(.dashboard-shell) .nav-label,.dashboard-shell .nav-label{color:var(--clay-muted)!important;font-size:10px!important}
+.app-shell:not(.dashboard-shell) .side-nav a,.dashboard-shell .side-nav a{color:var(--clay-ink)!important;font-size:11px!important}
+.app-shell:not(.dashboard-shell) .side-nav a.active,.dashboard-shell .side-nav a.active{background:var(--clay-base)!important;color:var(--clay-terracotta)!important;box-shadow:var(--clay-inset)!important}
+.app-shell:not(.dashboard-shell) .sidebar-user,.dashboard-shell .sidebar-user{border-color:var(--clay-line)!important}
+.app-shell:not(.dashboard-shell) .user-copy strong,.dashboard-shell .user-copy strong{color:var(--clay-ink)!important;font-size:11px!important}
+.app-shell:not(.dashboard-shell) .user-copy span,.dashboard-shell .user-copy span{color:var(--clay-muted)!important;font-size:10px!important}
+.app-shell:not(.dashboard-shell) .topbar,.dashboard-shell .topbar{background:var(--clay-base)!important;box-shadow:0 3px 10px rgba(78,66,48,.08)!important}
+.app-shell:not(.dashboard-shell) .breadcrumb,.dashboard-shell .breadcrumb{color:var(--clay-muted)!important;font-size:12px!important}
+.app-shell:not(.dashboard-shell) .breadcrumb strong,.dashboard-shell .breadcrumb strong{color:var(--clay-ink)!important}
+.app-shell:not(.dashboard-shell) .global-search,.app-shell:not(.dashboard-shell) .store-select,.app-shell:not(.dashboard-shell) .sync-status,.app-shell:not(.dashboard-shell) .notification-wrap .icon-btn{border:0!important;border-radius:10px!important;background:var(--clay-base)!important;color:var(--clay-ink)!important;box-shadow:var(--clay-inset)!important}
+.app-shell:not(.dashboard-shell) .panel,.app-shell:not(.dashboard-shell) .table-card,.app-shell:not(.dashboard-shell) .form-panel,.app-shell:not(.dashboard-shell) .detail-main,.app-shell:not(.dashboard-shell) .detail-side,.app-shell:not(.dashboard-shell) .held-card,.app-shell:not(.dashboard-shell) .return-summary,.app-shell:not(.dashboard-shell) .report-table,.app-shell:not(.dashboard-shell) .settings-layout>.form-panel,.app-shell:not(.dashboard-shell) .store-pulse article,.app-shell:not(.dashboard-shell) .inventory-metrics article,.app-shell:not(.dashboard-shell) .report-metrics article,.app-shell:not(.dashboard-shell) .movement-summary article,.app-shell:not(.dashboard-shell) .metric-grid .metric-card,.app-shell:not(.dashboard-shell) .expiry-card,.app-shell:not(.dashboard-shell) .top-product-card{border:0!important;border-radius:12px!important;background:var(--clay-base)!important;box-shadow:var(--clay-raised)!important}
+.app-shell:not(.dashboard-shell) .page-header h1,.app-shell:not(.dashboard-shell) .detail-head h1,.app-shell:not(.dashboard-shell) .panel-head h2,.app-shell:not(.dashboard-shell) .form-panel h2,.app-shell:not(.dashboard-shell) .settings-section-title h2,.dashboard-shell h1,.dashboard-shell h2{color:var(--clay-ink)!important;text-shadow:1px 1px 0 var(--clay-light)}
+.app-shell:not(.dashboard-shell) .page-header p,.app-shell:not(.dashboard-shell) .detail-head p,.app-shell:not(.dashboard-shell) .panel-head p,.app-shell:not(.dashboard-shell) .eyebrow,.app-shell:not(.dashboard-shell) .form-grid label,.app-shell:not(.dashboard-shell) th,.app-shell:not(.dashboard-shell) .metric-label{color:var(--clay-muted)!important}
+.app-shell:not(.dashboard-shell) td,.app-shell:not(.dashboard-shell) .panel-head h2,.app-shell:not(.dashboard-shell) .form-grid input,.app-shell:not(.dashboard-shell) .form-grid select,.app-shell:not(.dashboard-shell) .form-grid textarea{color:var(--clay-ink)!important}
+.app-shell:not(.dashboard-shell) .page-header p,.app-shell:not(.dashboard-shell) .detail-head p,.app-shell:not(.dashboard-shell) .panel-head p,.app-shell:not(.dashboard-shell) .eyebrow{font-size:12px!important;line-height:1.45}
+.app-shell:not(.dashboard-shell) th{font-size:11px!important;font-weight:800!important}
+.app-shell:not(.dashboard-shell) td{font-size:13px!important}
+.app-shell:not(.dashboard-shell) .filter-bar{border:0!important;border-radius:12px!important;background:var(--clay-base)!important;box-shadow:var(--clay-inset)!important}
+.app-shell:not(.dashboard-shell) input:not([type=checkbox]):not([type=radio]),.app-shell:not(.dashboard-shell) select,.app-shell:not(.dashboard-shell) textarea{border:0!important;border-radius:9px!important;background:var(--clay-base)!important;color:var(--clay-ink)!important;box-shadow:var(--clay-inset)!important;font-size:12px!important}
+.app-shell:not(.dashboard-shell) input::placeholder,.app-shell:not(.dashboard-shell) textarea::placeholder{color:#756D60!important;opacity:1}
+.app-shell:not(.dashboard-shell) .primary-btn,.app-shell:not(.dashboard-shell) .header-actions .primary-btn{border:0!important;border-radius:9px!important;background:var(--clay-terracotta)!important;color:#FFFDF7!important;box-shadow:var(--clay-raised)!important}
+.app-shell:not(.dashboard-shell) .secondary-btn,.app-shell:not(.dashboard-shell) .icon-btn,.app-shell:not(.dashboard-shell) .table-footer button{border:0!important;border-radius:9px!important;background:var(--clay-base)!important;color:var(--clay-ink)!important;box-shadow:var(--clay-raised)!important}
+.app-shell:not(.dashboard-shell) .primary-btn:active,.app-shell:not(.dashboard-shell) .secondary-btn:active,.app-shell:not(.dashboard-shell) .icon-btn:active,.app-shell:not(.dashboard-shell) .table-footer button:active{box-shadow:var(--clay-inset)!important;transform:translateY(1px)}
+.app-shell:not(.dashboard-shell) .table-card tbody tr:hover td{background:rgba(255,253,247,.34)!important}
+.app-shell:not(.dashboard-shell) .table-footer,.app-shell:not(.dashboard-shell) .panel-head,.app-shell:not(.dashboard-shell) th,.app-shell:not(.dashboard-shell) td{border-color:var(--clay-line)!important}
+.app-shell:not(.dashboard-shell) .badge{box-shadow:2px 2px 5px rgba(91,79,61,.12),-2px -2px 5px rgba(255,253,247,.75)!important}
+
+.dashboard-shell{--dashboard-shadow:var(--clay-raised);background:var(--clay-base)!important;color:var(--clay-ink)!important}
+.dashboard-shell .sidebar,.dashboard-shell .reference-panel,.dashboard-shell .reference-metrics article,.dashboard-shell .reference-discover,.dashboard-shell .dashboard-rail-promo{border:0!important;background:var(--clay-base)!important;color:var(--clay-ink)!important;box-shadow:var(--clay-raised)!important}
+.dashboard-shell .side-nav a,.dashboard-shell .dashboard-rail-profile span,.dashboard-shell .reference-orders small,.dashboard-shell .reference-orders b,.dashboard-shell .reference-metrics small,.dashboard-shell .hero-copy p{color:var(--clay-muted)!important}
+.dashboard-shell .side-nav a.active,.dashboard-shell .metric-icon,.dashboard-shell .discover-star{background:var(--clay-base)!important;color:var(--clay-terracotta)!important;box-shadow:var(--clay-inset)!important}
+.dashboard-shell .reference-heading h1,.dashboard-shell .reference-panel-head h2,.dashboard-shell .reference-orders strong,.dashboard-shell .reference-metrics article>strong{color:var(--clay-ink)!important;text-shadow:1px 1px 0 var(--clay-light)}
+
+.pos-shell,.held-page,.sale-success,.login-page,.cashier-login{--pos-ink:var(--clay-ink);--pos-muted:var(--clay-muted);--pos-canvas:var(--clay-base);--pos-surface:var(--clay-base);--pos-purple:var(--clay-terracotta);--pos-line:var(--clay-line);--pos-shadow:var(--clay-raised);background:var(--clay-base)!important;color:var(--clay-ink)!important}
+.pos-shell .pos-top,.held-page .pos-top{background:var(--clay-base)!important;color:var(--clay-ink)!important;box-shadow:0 4px 12px rgba(78,66,48,.1)!important}
+.pos-shell .pos-brand strong,.pos-shell .pos-sale strong,.pos-shell .pos-actions button,.pos-shell .pos-status,.held-page .pos-brand strong{color:var(--clay-ink)!important}
+.pos-shell .pos-product-card,.pos-shell .cart-panel,.pos-shell .cart-line,.pos-shell .cart-head,.pos-shell .cart-totals,.held-page .held-card,.held-page .held-empty,.sale-success .success-card,.modal-backdrop>section{border:0!important;background:var(--clay-base)!important;box-shadow:var(--clay-raised)!important}
+.pos-shell .scan-barcode-input,.pos-shell .customer-row,.pos-shell input,.pos-shell select,.held-page input,.held-page select,.modal-backdrop input,.modal-backdrop select{border:0!important;background:var(--clay-base)!important;color:var(--clay-ink)!important;box-shadow:var(--clay-inset)!important}
+.pos-shell .pos-actions button,.pos-shell .pos-catalog-head h1,.pos-shell .pos-product-copy strong,.pos-shell .cart-copy strong,.pos-shell .cart-totals,.held-page h1,.held-page h2,.held-page .held-card strong{color:var(--clay-ink)!important}
+.pos-shell .pos-product-copy small,.pos-shell .pos-catalog-head p,.pos-shell .cart-copy span,.pos-shell .cart-copy small,.pos-shell .cart-head span,.pos-shell .customer-row>div span,.held-page p,.held-page .held-details span{color:var(--clay-muted)!important}
+.pos-shell .pos-product-art,.pos-shell .pos-category-tabs button,.pos-shell .empty-cart-icon,.pos-shell .pos-variant-picker select,.pos-shell .cart-actions button,.held-page .held-actions button{border:0!important;background:var(--clay-base)!important;box-shadow:var(--clay-raised)!important}
+.pos-shell .pos-category-tabs button.active,.pos-shell .cart-actions .primary-btn,.held-page .primary-btn,.cashier-login .primary-btn,.login-card .primary-btn{background:var(--clay-terracotta)!important;color:#FFFDF7!important}
+.pos-shell .grand-total strong,.pos-shell .pos-product-footer b{color:var(--clay-terracotta)!important}
+.pos-shell .pos-product-copy strong,.pos-shell .cart-copy strong,.pos-shell .empty-cart strong,.held-page .held-card-head strong{font-size:12px!important}
+:focus-visible{outline:3px solid rgba(89,106,80,.4)!important;outline-offset:3px}
+.app-shell:not(.dashboard-shell) .breadcrumb,.dashboard-shell .breadcrumb{border:0!important;border-radius:9px!important;background:var(--clay-base)!important;box-shadow:var(--clay-raised)!important}
+.app-shell:not(.dashboard-shell) .side-nav a.active svg,.dashboard-shell .side-nav a.active svg{color:var(--clay-terracotta)!important}
+.app-shell:not(.dashboard-shell) .global-search input:not([type=checkbox]):not([type=radio]),.app-shell:not(.dashboard-shell) .table-search input:not([type=checkbox]):not([type=radio]){border:0!important;background:transparent!important;box-shadow:none!important}
+.app-shell:not(.dashboard-shell) .page-content,.dashboard-shell .page-content{scrollbar-color:var(--clay-shadow) transparent}
+.app-shell:not(.dashboard-shell) .page-content::-webkit-scrollbar-thumb,.dashboard-shell .page-content::-webkit-scrollbar-thumb{border-radius:8px;background:var(--clay-shadow)}
+.app-shell:not(.dashboard-shell) .operational{width:min(1180px,100%)!important;max-width:100%!important;min-width:0!important}
+.app-shell:not(.dashboard-shell) .operational .page-header{min-width:0;gap:12px;flex-wrap:wrap}
+.app-shell:not(.dashboard-shell) .operational .page-header>div:first-child{min-width:0;flex:1 1 260px}
+.app-shell:not(.dashboard-shell) .operational .header-actions{min-width:0;max-width:100%;flex:0 1 auto;flex-wrap:wrap}
+.app-shell:not(.dashboard-shell) .inventory-metrics{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))!important}
+.app-shell:not(.dashboard-shell) .operational .filter-bar{grid-template-columns:minmax(0,1fr) minmax(112px,140px) minmax(120px,150px)!important;min-width:0;overflow:visible!important}
+.app-shell:not(.dashboard-shell) .operational .filter-bar>*{min-width:0;max-width:100%}
+.app-shell:not(.dashboard-shell) .operational .filter-bar .secondary-btn{display:flex!important;width:auto!important;min-width:0}
+.app-shell:not(.dashboard-shell) .operational .filter-bar select{width:100%!important;min-width:0}
+.app-shell:not(.dashboard-shell) .operational .table-card,.app-shell:not(.dashboard-shell) .operational .table-wrap{min-width:0;max-width:100%}
+@media(max-width:700px){
+  .app-shell:not(.dashboard-shell) .operational .page-header{align-items:flex-start!important}
+  .app-shell:not(.dashboard-shell) .operational .header-actions{width:100%;flex:1 1 100%;justify-content:flex-start}
+  .app-shell:not(.dashboard-shell) .inventory-metrics{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .app-shell:not(.dashboard-shell) .operational .filter-bar{height:auto!important;min-height:0!important;grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .app-shell:not(.dashboard-shell) .operational .filter-bar .table-search{grid-column:1/-1;width:100%!important}
+  .app-shell:not(.dashboard-shell) .operational .filter-bar .secondary-btn,.app-shell:not(.dashboard-shell) .operational .filter-bar select{width:100%!important}
+}
+@media(max-width:420px){
+  .app-shell:not(.dashboard-shell) .inventory-metrics{grid-template-columns:minmax(0,1fr)!important}
+  .app-shell:not(.dashboard-shell) .operational .header-actions>*{flex:1 1 auto}
+}
+@media(max-width:820px){
+  .app-shell:not(.dashboard-shell) .sidebar{position:fixed!important;z-index:30!important;top:0!important;left:0!important;width:220px!important;height:100dvh!important;margin:0!important;transform:translateX(-105%)!important;transition:transform .2s ease!important}
+  .app-shell:not(.dashboard-shell) .sidebar.mobile-open{transform:translateX(0)!important}
+  .app-shell:not(.dashboard-shell) .backdrop{position:fixed!important;z-index:29!important;inset:0!important;background:rgba(51,47,40,.35)!important}
+  .app-shell:not(.dashboard-shell) .mobile-menu{display:inline-flex!important}
+  .app-shell:not(.dashboard-shell) .collapse-btn{display:none!important}
+}
+@media(max-width:620px){
+  .app-shell:not(.dashboard-shell) .operational .header-actions .secondary-btn{display:inline-flex!important}
+}
+
+:root{
+  --retail-ink:var(--clay-ink);
+  --retail-muted:var(--clay-muted);
+  --retail-canvas:var(--clay-base);
+  --retail-paper:var(--clay-base);
+  --retail-lilac:#D1B9EC;
+  --retail-rose:#F2C0C5;
+  --retail-yellow:#F5DC9D;
+  --retail-blue:#C7D9EC;
+  --retail-purple:#916FCA;
+  --retail-shadow:var(--clay-raised);
+}
+.app-shell:not(.dashboard-shell){--shell-ink:var(--retail-ink);--shell-muted:var(--retail-muted);--shell-canvas:var(--retail-canvas);--shell-surface:var(--retail-paper);--shell-purple:#A891D9;--shell-line:rgba(128,101,145,.15);--shell-shadow:var(--retail-shadow);background:var(--retail-canvas)!important;color:var(--retail-ink)!important}
+.app-shell:not(.dashboard-shell) .main-area{background:var(--clay-base)!important}
+.app-shell:not(.dashboard-shell) .page-content{background:transparent!important;color:var(--retail-ink)!important}
+.app-shell:not(.dashboard-shell) .sidebar{background:var(--clay-base)!important;color:var(--clay-ink)!important;box-shadow:var(--clay-raised)!important}
+.app-shell:not(.dashboard-shell) .brand-mark{background:var(--clay-base)!important;color:var(--clay-moss)!important}
+.app-shell:not(.dashboard-shell) .brand-name,.app-shell:not(.dashboard-shell) .user-copy strong{color:var(--clay-ink)!important}
+.app-shell:not(.dashboard-shell) .brand-store,.app-shell:not(.dashboard-shell) .user-copy span,.app-shell:not(.dashboard-shell) .nav-label{color:var(--clay-muted)!important}
+.app-shell:not(.dashboard-shell) .side-nav a{color:var(--clay-ink)!important}
+.app-shell:not(.dashboard-shell) .side-nav a.active{background:var(--clay-base)!important;color:var(--clay-terracotta)!important;box-shadow:var(--clay-inset)!important}
+.app-shell:not(.dashboard-shell) .side-nav a.active svg{color:var(--clay-terracotta)!important}
+.app-shell:not(.dashboard-shell) .topbar{background:rgba(255,249,245,.94)!important;box-shadow:0 3px 12px rgba(91,67,103,.06)!important}
+.app-shell:not(.dashboard-shell) .collapse-btn,.app-shell:not(.dashboard-shell) .mobile-menu,.app-shell:not(.dashboard-shell) .breadcrumb,.app-shell:not(.dashboard-shell) .store-select,.app-shell:not(.dashboard-shell) .sync-status,.app-shell:not(.dashboard-shell) .notification-wrap .icon-btn{background:var(--clay-base)!important;color:var(--clay-ink)!important;box-shadow:var(--clay-raised)!important}
+.app-shell:not(.dashboard-shell) .breadcrumb{border-radius:11px!important}
+.app-shell:not(.dashboard-shell) .breadcrumb span,.app-shell:not(.dashboard-shell) .breadcrumb b{color:var(--retail-muted)!important}
+.app-shell:not(.dashboard-shell) .breadcrumb strong{color:var(--retail-ink)!important}
+.app-shell:not(.dashboard-shell) .global-search{border:1px solid rgba(139,113,159,.14)!important;border-radius:22px!important;background:rgba(255,250,247,.9)!important;box-shadow:var(--retail-shadow)!important}
+.app-shell:not(.dashboard-shell) .page-header h1,.app-shell:not(.dashboard-shell) .detail-head h1,.app-shell:not(.dashboard-shell) .panel-head h2,.app-shell:not(.dashboard-shell) .form-panel h2,.app-shell:not(.dashboard-shell) .settings-section-title h2{color:var(--retail-ink)!important;text-shadow:none!important}
+.app-shell:not(.dashboard-shell) .page-header p,.app-shell:not(.dashboard-shell) .detail-head p,.app-shell:not(.dashboard-shell) .panel-head p,.app-shell:not(.dashboard-shell) .eyebrow,.app-shell:not(.dashboard-shell) .form-grid label,.app-shell:not(.dashboard-shell) th{color:var(--retail-muted)!important}
+.app-shell:not(.dashboard-shell) .panel,.app-shell:not(.dashboard-shell) .table-card,.app-shell:not(.dashboard-shell) .form-panel,.app-shell:not(.dashboard-shell) .detail-main,.app-shell:not(.dashboard-shell) .detail-side,.app-shell:not(.dashboard-shell) .held-card,.app-shell:not(.dashboard-shell) .return-summary,.app-shell:not(.dashboard-shell) .report-table,.app-shell:not(.dashboard-shell) .settings-layout>.form-panel,.app-shell:not(.dashboard-shell) .store-pulse article,.app-shell:not(.dashboard-shell) .inventory-metrics article,.app-shell:not(.dashboard-shell) .report-metrics article,.app-shell:not(.dashboard-shell) .movement-summary article,.app-shell:not(.dashboard-shell) .metric-grid .metric-card,.app-shell:not(.dashboard-shell) .expiry-card,.app-shell:not(.dashboard-shell) .top-product-card{border:1px solid rgba(128,101,145,.13)!important;border-radius:15px!important;background:var(--retail-paper)!important;box-shadow:var(--retail-shadow)!important}
+.app-shell:not(.dashboard-shell) .inventory-metrics article,.app-shell:not(.dashboard-shell) .report-metrics article{background:var(--clay-base)!important}
+.app-shell:not(.dashboard-shell) .filter-bar{border:1px solid rgba(139,113,159,.12)!important;border-radius:14px!important;background:rgba(255,249,245,.94)!important;box-shadow:var(--retail-shadow)!important}
+.app-shell:not(.dashboard-shell) .filter-bar select,.app-shell:not(.dashboard-shell) .table-search,.app-shell:not(.dashboard-shell) .form-grid input,.app-shell:not(.dashboard-shell) .form-grid select,.app-shell:not(.dashboard-shell) .form-grid textarea,.app-shell:not(.dashboard-shell) .adjust-field input,.app-shell:not(.dashboard-shell) .count-input{border:0!important;border-radius:10px!important;background:var(--clay-base)!important;color:var(--retail-ink)!important;box-shadow:var(--clay-inset)!important}
+.app-shell:not(.dashboard-shell) .table-search input{border:0!important;background:transparent!important;color:var(--retail-ink)!important;box-shadow:none!important}
+.app-shell:not(.dashboard-shell) .primary-btn,.app-shell:not(.dashboard-shell) .header-actions .primary-btn{border:0!important;border-radius:18px!important;background:var(--retail-purple)!important;color:#fff!important;box-shadow:0 4px 10px rgba(86,59,132,.2)!important}
+.app-shell:not(.dashboard-shell) .secondary-btn,.app-shell:not(.dashboard-shell) .icon-btn,.app-shell:not(.dashboard-shell) .table-footer button{border:0!important;border-radius:10px!important;background:var(--clay-base)!important;color:var(--retail-ink)!important;box-shadow:var(--clay-raised)!important}
+.app-shell:not(.dashboard-shell) .primary-btn:active,.app-shell:not(.dashboard-shell) .secondary-btn:active,.app-shell:not(.dashboard-shell) .icon-btn:active,.app-shell:not(.dashboard-shell) .table-footer button:active{transform:translateY(1px);box-shadow:inset 3px 3px 7px rgba(91,67,103,.14)!important}
+.app-shell:not(.dashboard-shell) .table-card{overflow:hidden!important}
+.app-shell:not(.dashboard-shell) .table-wrap{overflow:auto!important}
+.app-shell:not(.dashboard-shell) table{background:var(--retail-paper)!important}
+.app-shell:not(.dashboard-shell) th{border-color:rgba(128,101,145,.14)!important;font-size:10px!important;font-weight:800!important}
+.app-shell:not(.dashboard-shell) td{border-color:rgba(128,101,145,.12)!important;color:var(--retail-ink)!important;font-size:12px!important}
+.app-shell:not(.dashboard-shell) .table-card tbody tr:hover td{background:rgba(255,253,247,.4)!important}
+.app-shell:not(.dashboard-shell) .badge{box-shadow:0 2px 6px rgba(91,67,103,.09)!important}
+.app-shell:not(.dashboard-shell) .operational .table-footer{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;flex-wrap:wrap!important}
+.app-shell:not(.dashboard-shell) .operational .table-footer>div{display:flex!important;align-items:center!important;gap:6px!important}
+.app-shell:not(.dashboard-shell) .operational .table-footer button{height:30px!important;min-height:30px!important;padding:0 10px!important;white-space:nowrap}
