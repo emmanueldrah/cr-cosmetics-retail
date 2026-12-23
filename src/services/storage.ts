@@ -1,12 +1,10 @@
 import type { AppState, CartLine, HeldSale, Sale, StaffMember, StoreNotification, SyncEvent, User } from '../types/domain'
 
-const KEY = 'cr-cosmetics-app-v1'
-const PROFILES_KEY = 'cr-cosmetics-profiles-v1'
 const API_STATE_URL = '/api/state'
 const STATE_VERSION = 4
-// The Vercel deployment is a static site with no API. Only probe/sync the local
-// Node API in dev, or when a production build opts in explicitly.
-const API_SYNC_ENABLED = import.meta.env.DEV || import.meta.env.VITE_API_SYNC === 'true'
+// Neon/Vercel is the sole source of truth. State is kept in memory only between
+// requests so sales and credentials are never persisted in browser storage.
+const API_SYNC_ENABLED = true
 const EMPTY_STATE: AppState = {
   version: STATE_VERSION,
   user: null,
@@ -27,15 +25,14 @@ const EMPTY_STATE: AppState = {
   promoCodes: [],
 }
 let localRevision = 0
+let localChangeVersion = 0
+let localDirty = false
 let remoteWriteTimer: ReturnType<typeof setTimeout> | undefined
 let remoteWriteInFlight = false
 let remoteWritePending = false
 let initialization: Promise<void> | undefined
 let seedState: AppState | undefined
 let cachedState: AppState | undefined
-// 'available' only when a real JSON backend answers /api/state. Static hosting
-// (e.g. the Vercel deployment) has no API, so persistence stays browser-local
-// and the app makes no doomed background requests.
 let backendStatus: 'unknown' | 'available' | 'unavailable' = 'unknown'
 
 async function loadSeedState(): Promise<AppState> {
@@ -56,47 +53,16 @@ function makeReceiptNumber() {
 }
 
 export function loadSavedProfiles(): Record<string, Partial<User>> {
-  try {
-    const raw = localStorage.getItem(PROFILES_KEY)
-    return raw ? (JSON.parse(raw) as Record<string, Partial<User>>) : {}
-  } catch {
-    return {}
-  }
+  return {}
 }
 
 export function saveUserProfileRecord(user: User, syncRemote = true) {
-  try {
-    const map = loadSavedProfiles()
-    map[user.id] = {
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      avatar: user.avatar,
-      avatarTone: user.avatarTone,
-      jobTitle: user.jobTitle,
-      bio: user.bio,
-      pin: user.pin,
-      password: user.password,
-      defaultRoute: user.defaultRoute,
-      compactSidebar: user.compactSidebar,
-      notifyLowStock: user.notifyLowStock,
-      notifySales: user.notifySales,
-      updatedAt: user.updatedAt,
-    }
-    localStorage.setItem(PROFILES_KEY, JSON.stringify(map))
-    if (syncRemote && backendStatus === 'available') {
-      localRevision += 1
-      queueRemoteWrite()
-    }
-  } catch (err) {
-    console.warn('Could not persist profile record locally:', err)
-    throw err
-  }
+  void user
+  void syncRemote
 }
 
 export function getMergedUser(base: User): User {
-  const saved = loadSavedProfiles()[base.id]
-  return saved ? { ...base, ...saved, id: base.id, role: base.role } : base
+  return base
 }
 
 /**
@@ -105,15 +71,7 @@ export function getMergedUser(base: User): User {
  * them here whenever an account list is shown outside the signed-in workspace.
  */
 export function getProfiledStaff(): StaffMember[] {
-  const profiles = loadSavedProfiles()
-  return loadState().staff.map((member) => {
-    const profile = profiles[member.id]
-    return {
-      ...member,
-      name: profile?.name?.trim() || member.name,
-      email: profile?.email?.trim() || member.email,
-    }
-  })
+  return loadState().staff
 }
 
 function normalizeState(parsed: Partial<AppState> | null | undefined): AppState {
@@ -139,19 +97,11 @@ function normalizeState(parsed: Partial<AppState> | null | undefined): AppState 
 }
 
 export function loadState(): AppState {
-  try {
-    const raw = localStorage.getItem(KEY)
-    if (!raw) return cachedState ?? seedState ?? EMPTY_STATE
-    cachedState = normalizeState(JSON.parse(raw) as Partial<AppState>)
-    return cachedState
-  } catch {
-    return cachedState ?? seedState ?? EMPTY_STATE
-  }
+  return cachedState ?? seedState ?? EMPTY_STATE
 }
 
 function writeLocalState(state: AppState) {
   cachedState = state
-  localStorage.setItem(KEY, JSON.stringify(state))
   window.dispatchEvent(new CustomEvent('cr-state-change', { detail: state }))
 }
 
@@ -171,19 +121,32 @@ async function flushRemoteWrite() {
   }
   remoteWritePending = false
   remoteWriteInFlight = true
+  const writeVersion = localChangeVersion
   let succeeded = false
   try {
     const response = await fetch(API_STATE_URL, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ state: loadState(), profiles: loadSavedProfiles() }),
+      headers: { 'content-type': 'application/json', 'if-match': String(localRevision) },
+      body: JSON.stringify({ state: loadState() }),
       signal: AbortSignal.timeout(5000),
     })
     if (response.status === 404 || response.status === 405 || response.status === 501) {
       backendStatus = 'unavailable'
       return
     }
+    if (response.status === 409) {
+      // The database is authoritative. Replace the in-memory snapshot rather
+      // than continuing with an ambiguous, stale state.
+      initialization = undefined
+      await refreshStorage()
+      window.dispatchEvent(new CustomEvent('cr-sync-conflict'))
+      return
+    }
     if (!response.ok) throw new Error(`Backend save failed (${response.status}).`)
+    const result = (await response.json()) as { revision?: number }
+    const revision = Number(result.revision)
+    if (Number.isSafeInteger(revision)) localRevision = revision
+    if (localChangeVersion === writeVersion) localDirty = false
     succeeded = true
   } catch {
     remoteWritePending = true
@@ -194,33 +157,28 @@ async function flushRemoteWrite() {
 }
 
 function queueRemoteWrite() {
-  if (backendStatus !== 'available') return
+  if (backendStatus !== 'available' || !localDirty) return
   remoteWritePending = true
   scheduleRemoteWrite()
 }
 
 async function hydrateLocalState() {
-  try {
-    const local = localStorage.getItem(KEY)
-    if (!local || (JSON.parse(local) as Partial<AppState>).version !== STATE_VERSION) {
-      writeLocalState(await loadSeedState())
-    } else {
-      cachedState = normalizeState(JSON.parse(local) as Partial<AppState>)
-    }
-  } catch {
-    writeLocalState(await loadSeedState())
-  }
+  cachedState = structuredClone(EMPTY_STATE)
 }
 
 export function initializeStorage(): Promise<void> {
   if (initialization) return initialization
-  const startingRevision = localRevision
+  try {
+    localStorage.removeItem('cr-cosmetics-app-v1')
+    localStorage.removeItem('cr-cosmetics-profiles-v1')
+    localStorage.removeItem('cr-current-user')
+    localStorage.removeItem('cr-barcode-label-prefs')
+  } catch {
+    // Private browsing may deny storage access; server-backed operation remains safe.
+  }
+  const startingChangeVersion = localChangeVersion
   initialization = (async () => {
-    if (!API_SYNC_ENABLED) {
-      backendStatus = 'unavailable'
-      await hydrateLocalState()
-      return
-    }
+    if (!API_SYNC_ENABLED) return hydrateLocalState()
     window.addEventListener('online', () => queueRemoteWrite())
     try {
       const response = await fetch(API_STATE_URL, {
@@ -233,28 +191,26 @@ export function initializeStorage(): Promise<void> {
       }
       const remote = (await response.json()) as {
         state?: Partial<AppState> | null
-        profiles?: Record<string, Partial<User>>
+        revision?: number
+        user?: User
       }
       if (!remote || typeof remote !== 'object' || !('state' in remote)) {
         throw new Error('Backend returned an unexpected response.')
       }
       backendStatus = 'available'
-      if (localRevision !== startingRevision) {
+      localRevision = Number.isSafeInteger(remote.revision) ? remote.revision! : 0
+      if (localChangeVersion !== startingChangeVersion) {
         queueRemoteWrite()
         return
       }
       if (remote.state?.version === STATE_VERSION) {
-        if (remote.profiles && typeof remote.profiles === 'object') {
-          localStorage.setItem(PROFILES_KEY, JSON.stringify(remote.profiles))
-        }
         const normalized = normalizeState(remote.state)
-        const mergedUser = normalized.user ? getMergedUser(normalized.user) : null
-        writeLocalState({ ...normalized, user: mergedUser })
+        writeLocalState(normalized)
+        localDirty = false
       } else {
-        const local = localStorage.getItem(KEY)
-        if (!local || (JSON.parse(local) as Partial<AppState>).version !== STATE_VERSION) {
-          writeLocalState(await loadSeedState())
-        }
+        const seeded = await loadSeedState()
+        writeLocalState({ ...seeded, user: remote.user || null })
+        localDirty = true
         queueRemoteWrite()
       }
     } catch {
@@ -265,8 +221,27 @@ export function initializeStorage(): Promise<void> {
   return initialization
 }
 
+/** Re-hydrate the in-memory store after an authenticated session is created. */
+export async function refreshStorage() {
+  initialization = undefined
+  await initializeStorage()
+  return loadState()
+}
+
+export async function createStaffAccount(input: { name: string; email: string; role: string; password: string }) {
+  const response = await fetch('/api/admin/users', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  const payload = await response.json().catch(() => null) as { error?: string; user?: { id: string; name: string; email: string; role: string } } | null
+  if (!response.ok || !payload?.user) throw new Error(payload?.error || 'Could not create the staff account.')
+  return payload.user
+}
+
 export function saveState(state: AppState) {
-  localRevision += 1
+  localChangeVersion += 1
+  localDirty = true
   writeLocalState(state)
   queueRemoteWrite()
 }
@@ -397,8 +372,14 @@ export function addInventoryMovement(
 }
 
 export function setCurrentUser(user: AppState['user']) {
-  const merged = user ? getMergedUser(user) : null
-  updateState((s) => ({ ...s, user: merged }))
+  if (!user) {
+    cachedState = { ...loadState(), user: null }
+    window.dispatchEvent(new CustomEvent('cr-state-change', { detail: cachedState }))
+    void fetch('/api/auth/logout', { method: 'POST' })
+    return
+  }
+  cachedState = { ...loadState(), user }
+  window.dispatchEvent(new CustomEvent('cr-state-change', { detail: cachedState }))
 }
 
 export function markNotificationRead(id: string) {
@@ -429,9 +410,6 @@ export function updateCurrentUserProfile(patch: Partial<User>, actionLabel = 'Pr
       role: s.user.role,
       updatedAt: new Date().toISOString(),
     }
-    // Write profile map locally without queueing a stale remote write;
-    // the enclosing updateState() immediately writes the fresh state + profiles atomically.
-    saveUserProfileRecord(nextUser, false)
     const nextStaff = s.staff.map((member) =>
       member.id === nextUser.id
         ? {
@@ -460,46 +438,17 @@ export function updateCurrentUserProfile(patch: Partial<User>, actionLabel = 'Pr
 }
 
 /**
- * Uploads a cropped profile photo to the local SQLite backend (saved as a real
- * image file under data/avatars/). Falls back cleanly to persisting the compact
- * JPEG data URL inside localStorage + /api/state if the avatar endpoint is not
- * yet available (e.g. offline mode or older server instance).
+ * Avatar uploads are intentionally unavailable until object storage is
+ * configured. Keeping images out of state prevents database bloat.
  */
 export async function uploadProfileAvatar(userId: string, dataUrl: string): Promise<string> {
-  try {
-    if (backendStatus !== 'available') throw new Error('Offline avatar mode')
-    const response = await fetch(`/api/profile/avatar/${encodeURIComponent(userId)}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ dataUrl }),
-    })
-    if (response.ok) {
-      const payload = (await response.json()) as { avatarUrl?: string }
-      if (payload.avatarUrl) {
-        updateState((s) => {
-          if (!s.user || s.user.id !== userId) return s
-          const nextUser: User = { ...s.user, avatar: payload.avatarUrl, updatedAt: new Date().toISOString() }
-          saveUserProfileRecord(nextUser, false)
-          return { ...s, user: nextUser }
-        })
-        return payload.avatarUrl
-      }
-    }
-  } catch {
-    // Offline or static hosting: fall through to local data URL persistence.
-  }
-  updateCurrentUserProfile({ avatar: dataUrl }, 'Profile photo updated')
-  return dataUrl
+  void userId
+  void dataUrl
+  throw new Error('Profile photo uploads require configured object storage.')
 }
 
 export async function removeProfileAvatar(userId: string): Promise<void> {
-  if (backendStatus === 'available') {
-    try {
-      await fetch(`/api/profile/avatar/${encodeURIComponent(userId)}`, { method: 'DELETE' })
-    } catch {
-      // Still clear locally even if backend is unreachable.
-    }
-  }
+  void userId
   updateCurrentUserProfile({ avatar: undefined }, 'Profile photo removed')
 }
 

@@ -15,12 +15,9 @@ import {
   type LabelItem,
   type LabelOptions,
   type LabelPresetId,
-  type LabelStyleId,
 } from '../utils/barcodeLabels'
 import { getBarcodeSymbology } from '../utils/barcode'
 import { BarcodeLabel, LabelPageView } from './BarcodeLabel'
-
-const PREFS_KEY = 'cr-barcode-label-prefs'
 
 const DEFAULT_OPTIONS: LabelOptions = {
   preset: 'roll-50x25',
@@ -38,36 +35,11 @@ const DEFAULT_OPTIONS: LabelOptions = {
 const COPY_QUICK_PICKS = [1, 5, 10, 20, 50]
 
 function loadLabelPreferences(): LabelOptions {
-  try {
-    const raw = localStorage.getItem(PREFS_KEY)
-    if (!raw) return DEFAULT_OPTIONS
-    const parsed = JSON.parse(raw) as Partial<LabelOptions>
-    const preset = parsed.preset && parsed.preset in LABEL_PRESETS ? parsed.preset : DEFAULT_OPTIONS.preset
-    const validStyles = new Set<LabelStyleId>(LABEL_STYLES.map((s) => s.id))
-    const style = parsed.style && validStyles.has(parsed.style) ? parsed.style : LABEL_PRESETS[preset].defaultStyle
-    return {
-      preset,
-      style,
-      copies: clampLabelCopies(Number(parsed.copies) || 1),
-      offset: clampLabelOffset(Number(parsed.offset) || 0, preset),
-      showStoreName: typeof parsed.showStoreName === 'boolean' ? parsed.showStoreName : true,
-      showPrice: typeof parsed.showPrice === 'boolean' ? parsed.showPrice : true,
-      showSku: typeof parsed.showSku === 'boolean' ? parsed.showSku : false,
-      showVariant: typeof parsed.showVariant === 'boolean' ? parsed.showVariant : true,
-      showBrand: typeof parsed.showBrand === 'boolean' ? parsed.showBrand : false,
-      showBorder: typeof parsed.showBorder === 'boolean' ? parsed.showBorder : false,
-    }
-  } catch {
-    return DEFAULT_OPTIONS
-  }
+  return DEFAULT_OPTIONS
 }
 
 function saveLabelPreferences(options: LabelOptions) {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(options))
-  } catch {
-    // Preference persistence is optional; printing still works without it.
-  }
+  void options
 }
 
 const MM_TO_PX = 96 / 25.4

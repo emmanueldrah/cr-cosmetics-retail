@@ -20,7 +20,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { loadState, updateState } from '../services/storage'
+import { createStaffAccount, loadState, updateState } from '../services/storage'
 import { exportCsv } from '../utils/exportCsv'
 
 function initials(name: string) {
@@ -632,13 +632,18 @@ function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
   const [name, setName] = useState('')
   const [detail, setDetail] = useState('')
   const [extra, setExtra] = useState('')
+  const [password, setPassword] = useState('')
   const [saving, setSaving] = useState(false)
 
   const title = mode === 'purchases' ? 'Purchase order' : mode === 'suppliers' ? 'Supplier' : mode === 'customers' ? 'Customer' : 'Team member'
 
-  const save = (e: React.FormEvent) => {
+  const save = async (e: React.FormEvent) => {
     e.preventDefault()
     setSaving(true)
+    try {
+      if (mode === 'staff') {
+        await createStaffAccount({ name, email: detail, role: extra || 'Manager', password })
+      }
     updateState((s) => {
       if (mode === 'suppliers') {
         return {
@@ -662,7 +667,7 @@ function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
         return {
           ...s,
           staff: [
-            { id: `staff-${Date.now()}`, name, role: extra || 'Cashier', email: detail, store: 'CR Cosmetics', status: 'Active', sales: 0 },
+            { id: `staff-${Date.now()}`, name, role: extra || 'Manager', email: detail, store: 'CR Cosmetics', status: 'Active', sales: 0 },
             ...s.staff,
           ],
         }
@@ -692,6 +697,10 @@ function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
       onSaved()
       navigate(`/app/${mode}`)
     }, 260)
+    } catch (reason) {
+      setSaving(false)
+      window.alert(reason instanceof Error ? reason.message : 'Could not save this staff account.')
+    }
   }
 
   return (
@@ -715,7 +724,7 @@ function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
           <span className="u-section-icon lilac"><Plus size={19} /></span>
           <div>
             <h2>{title} information</h2>
-            <p>All changes sync locally right away</p>
+            <p>Changes are saved to the secure store workspace.</p>
           </div>
         </div>
         <div className="u-form-grid">
@@ -723,6 +732,12 @@ function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
             {mode === 'purchases' ? 'Supplier name' : 'Full name'}
             <input className="u-input" required value={name} onChange={(e) => setName(e.target.value)} placeholder={mode === 'purchases' ? 'Supplier name' : 'Enter full name'} />
           </label>
+          {mode === 'staff' && (
+            <label className="u-field">
+              Initial password
+              <input className="u-input" required minLength={14} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 14 characters" />
+            </label>
+          )}
           <label className="u-field">
             {mode === 'suppliers' ? 'Contact person' : mode === 'customers' ? 'Phone number' : mode === 'purchases' ? 'Estimated total (GH₵)' : 'Email address'}
             <input className="u-input" required value={detail} onChange={(e) => setDetail(e.target.value)} placeholder={mode === 'suppliers' ? 'Contact person name' : mode === 'customers' ? 'Phone number' : mode === 'purchases' ? '0.00' : 'name@email.com'} />
@@ -731,11 +746,9 @@ function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
             {mode === 'suppliers' ? 'Phone number' : mode === 'customers' ? 'Email (optional)' : mode === 'purchases' ? 'Expected delivery date' : 'Role'}
             {mode === 'staff' ? (
               <select className="u-input" value={extra} onChange={(e) => setExtra(e.target.value)}>
-                <option value="">Cashier</option>
-                <option>Beauty Consultant</option>
-                <option>Inventory Staff</option>
                 <option>Manager</option>
                 <option>Super Admin</option>
+                <option>Administrator</option>
               </select>
             ) : (
               <input

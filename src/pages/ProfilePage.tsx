@@ -55,21 +55,14 @@ export default function ProfilePage() {
 
   const savePassword = (event: React.FormEvent) => {
     event.preventDefault()
-    if (password.current !== (user?.password || 'manager')) return setNotice({ kind: 'error', message: 'Your current password is not correct.' })
-    if (password.next.length < 8) return setNotice({ kind: 'error', message: 'Choose a password with at least 8 characters.' })
-    if (password.next !== password.confirm) return setNotice({ kind: 'error', message: 'The new password and confirmation do not match.' })
-    updateCurrentUserProfile({ password: password.next }, 'Password updated')
     setPassword({ current: '', next: '', confirm: '' })
-    setNotice({ kind: 'success', message: 'Your sign-in password has been updated.' })
+    setNotice({ kind: 'error', message: 'Password changes are not enabled yet. An administrator must provision secure staff credentials server-side.' })
   }
 
   const savePin = (event: React.FormEvent) => {
     event.preventDefault()
-    if (!/^\d{6}$/.test(pin.next)) return setNotice({ kind: 'error', message: 'Your POS PIN must contain exactly six digits.' })
-    if (pin.next !== pin.confirm) return setNotice({ kind: 'error', message: 'The POS PIN and confirmation do not match.' })
-    updateCurrentUserProfile({ pin: pin.next }, 'Cashier PIN updated')
     setPin({ next: '', confirm: '' })
-    setNotice({ kind: 'success', message: 'Your POS PIN has been updated.' })
+    setNotice({ kind: 'error', message: 'Cashier PINs are disabled until server-side POS transaction endpoints are enabled.' })
   }
 
   const savePreferences = (event: React.FormEvent) => {

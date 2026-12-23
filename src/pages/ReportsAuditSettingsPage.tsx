@@ -49,10 +49,11 @@ const methodColors = ['#A883D5', '#F18D9B', '#F4C66D', '#77B5D9']
 
 function ReportsPage() {
   const state = loadState()
+  const [renderedAt] = useState(() => new Date())
   const completed = state.sales.filter((sale) => sale.status === 'Completed')
   const sold = completed.reduce((n, s) => n + s.total, 0)
 
-  const now = new Date()
+  const now = renderedAt
   const trend = Array.from({ length: 7 }, (_, index) => {
     const start = new Date(now)
     start.setHours(0, 0, 0, 0)

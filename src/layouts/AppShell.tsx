@@ -134,13 +134,19 @@ export default function AppShell() {
       setAppState(next)
       if (next.user) setCollapsed(Boolean(next.user.compactSidebar))
     }
+    const onSyncConflict = () => {
+      setSyncMessage('Another authorized user saved changes first. This view was refreshed from Neon; review your work before continuing.')
+      setSyncOpen(true)
+    }
     window.addEventListener('online', syncOnline)
     window.addEventListener('offline', syncOnline)
     window.addEventListener('cr-state-change', onStateChange)
+    window.addEventListener('cr-sync-conflict', onSyncConflict)
     return () => {
       window.removeEventListener('online', syncOnline)
       window.removeEventListener('offline', syncOnline)
       window.removeEventListener('cr-state-change', onStateChange)
+      window.removeEventListener('cr-sync-conflict', onSyncConflict)
     }
   }, [])
 
@@ -242,7 +248,6 @@ export default function AppShell() {
 
   const signOut = () => {
     setCurrentUser(null)
-    localStorage.removeItem('cr-current-user')
     navigate('/login')
   }
 
@@ -602,7 +607,7 @@ export default function AppShell() {
             <div className="u-sync-drawer-head">
               <div>
                 <span className="u-eyebrow">Synchronization</span>
-                <h2>{offline ? 'Working offline' : 'All changes synchronized'}</h2>
+                <h2>{offline ? 'Connection unavailable' : 'Cloud workspace synchronized'}</h2>
               </div>
               <button
                 type="button"
@@ -617,7 +622,7 @@ export default function AppShell() {
             <div className="u-sync-summary">
               <CheckCircle2 size={22} />
               <div>
-                <strong>{offline ? 'Changes saved locally' : 'Local system is up to date'}</strong>
+                <strong>{offline ? 'Edits cannot be saved until the connection returns' : 'Neon workspace is up to date'}</strong>
                 <span>{pendingSyncCount} pending · {appState.store.name}</span>
               </div>
             </div>
@@ -652,7 +657,7 @@ export default function AppShell() {
                 setSyncMessage(
                   count > 0
                     ? `Synchronized ${count} pending transaction${count === 1 ? '' : 's'}.`
-                    : 'All local records are already up to date.',
+                    : 'All cloud records are already up to date.',
                 )
               }}
             >

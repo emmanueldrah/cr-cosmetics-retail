@@ -39,8 +39,9 @@ function initials(value: string) {
 export default function OverviewPage() {
   const navigate = useNavigate()
   const state = useMemo(() => loadState(), [])
+  const [renderedAt] = useState(() => new Date())
   const [greeting] = useState(() => {
-    const hour = new Date().getHours()
+    const hour = renderedAt.getHours()
     return hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
   })
 
@@ -53,7 +54,7 @@ export default function OverviewPage() {
     const totalUnits = allVariants.reduce((sum, item) => sum + item.variant.stock, 0)
     const attention = allVariants.filter((item) => item.variant.stock <= item.min).length
 
-    const now = new Date()
+    const now = renderedAt
     const weeklySales = Array.from({ length: 7 }, (_, index) => {
       const start = new Date(now)
       start.setHours(0, 0, 0, 0)
@@ -92,7 +93,7 @@ export default function OverviewPage() {
       weeklyTotal: weeklySales.reduce((sum, day) => sum + day.amount, 0),
       categorySales,
     }
-  }, [state.sales, state.products])
+  }, [state.sales, state.products, renderedAt])
 
   const featured = useMemo(
     () => state.products.find((product) => product.status === 'Active' && product.image),

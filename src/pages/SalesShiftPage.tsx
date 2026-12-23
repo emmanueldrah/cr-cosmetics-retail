@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowUpRight,
@@ -373,7 +373,7 @@ function ShiftClosePage() {
   const expectedCash = shift ? shift.expectedCash : totalBy('Cash')
   const [closed, setClosed] = useState(false)
   const [counted, setCounted] = useState(String(expectedCash))
-  const variance = useMemo(() => (Number(counted) || 0) - expectedCash, [counted, expectedCash])
+  const variance = (Number(counted) || 0) - expectedCash
   const cashier = shift?.cashier || state.user?.name || 'CR Admin'
   const openedAt = shift ? new Date(shift.openedAt).toLocaleString('en-GH') : 'not recorded'
 

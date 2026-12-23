@@ -1,8 +1,8 @@
 # CR Cosmetics Retail
 
-Retail point-of-sale, catalogue, barcode-label printing, and store operations for CR Cosmetics and Essentials. The catalogue and initial business records come from the live Supabase export in `src/data/liveProducts.ts` and `src/data/liveData.ts`.
+Retail point-of-sale, catalogue, barcode-label printing, and store operations for CR Cosmetics and Essentials. The catalogue and initial business records come from the live Supabase export in `src/data/liveProducts.ts` and `src/data/liveData.ts`. Production persistence and staff authentication run through Vercel Functions and Neon Postgres.
 
-## Run locally
+## Local UI development
 
 Requirements: Node.js 20 or newer.
 
@@ -11,17 +11,15 @@ npm install
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`. The development command starts both the Vite application and the optional local API.
+Open `http://127.0.0.1:5173`. This starts only the Vite UI; production data and authentication are intentionally available only through the deployed Vercel API.
 
 ## First sign-in
 
-Staff accounts and roles come from the live staff export. A fresh browser always starts signed out.
+Every browser starts signed out. There are no deployed default passwords or PINs.
 
-- Super Admin account: `admin@crcosmetics.com`
-- Initial local access password: `manager`
-- Cashier PIN login (`/cashier-login`): initial PIN `123456`
+Create the initial administrator by setting `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (at least 14 unique characters), and optionally `BOOTSTRAP_ADMIN_NAME` in Vercel before the first deployment. The function creates this account only if the database has no users. Remove `BOOTSTRAP_ADMIN_PASSWORD` after first successful sign-in.
 
-Change the password and POS PIN under **Profile → Security** after the first sign-in. Staff sign-in is a local device gate only (there is no server-side authentication in the static build), so do not reuse a sensitive password here.
+Cashier PIN login is deliberately disabled until the POS uses dedicated server-side sale and stock transaction endpoints. Do not create cashier accounts for the current whole-store-state API.
 
 ## Main routes
 
@@ -33,19 +31,18 @@ Change the password and POS PIN under **Profile → Security** after the first s
 - Manager sign-in: `/login`
 - Cashier PIN sign-in: `/cashier-login`
 
-## Data and persistence
+## Production data and authentication
 
-- **Local development / Node API:** `npm run dev` starts `server/index.mjs` on `127.0.0.1:3001` and enables API sync automatically in the Vite dev server. When the API responds, the app hydrates from and saves to the local SQLite store (`data/retail.sqlite`), with a localStorage cache for offline use.
-- **Static hosting (Vercel):** the deployed frontend has no backend API. Production builds do not call `/api/*` unless built with `VITE_API_SYNC=true` against a running API, so the Vercel deployment keeps all edits (products, stock, sales, profiles, label preferences) in the browser's localStorage. Changes are per-browser, and clearing site data resets the workspace to the live catalogue export.
+The browser holds state only in memory. Vercel Functions authenticate requests with a secure, HTTP-only session cookie and persist the store snapshot in Neon. Every write uses a revision check to prevent silent last-write-wins overwrites.
 
-The local API has no authentication, authorization, or multi-user conflict handling. Run it only on a trusted machine and do not expose it to a network or store real production data in it.
+Set these Vercel environment variables for **Production**, **Preview**, and **Development** as appropriate:
 
-### Environment variables
+- `DATABASE_URL`: Neon pooled/serverless connection string with TLS.
+- `BOOTSTRAP_ADMIN_EMAIL`: initial administrator email.
+- `BOOTSTRAP_ADMIN_PASSWORD`: unique 14+ character initial password; remove after bootstrap.
+- `BOOTSTRAP_ADMIN_NAME`: optional initial administrator display name.
 
-- `RETAIL_DB_PATH`: SQLite database location. Defaults to `data/retail.sqlite`.
-- `API_PORT`: Local API port. Defaults to `3001`.
-
-The API exposes `GET /api/health`, `GET /api/state`, and `PUT /api/state`.
+Never prefix server secrets with `VITE_`; that would expose them to the browser. The API exposes `GET /api/health`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/session`, administrator-only `GET`/`POST /api/admin/users`, and authenticated `GET`/`PUT /api/state`.
 
 ## Barcode labels and printing
 
@@ -66,6 +63,6 @@ The production bundle is created in `dist/`.
 
 ## Deployment (Vercel)
 
-`vercel.json` configures the Vite build, SPA rewrites so direct links such as `/app/barcodes` and `/pos` resolve on refresh, long-lived caching for hashed assets, and basic security headers. Deploy the repository with Vercel's build command `npm run build` and output directory `dist`.
+`vercel.json` configures the Vite build, SPA and API rewrites, long-lived caching for hashed assets, and security headers. Deploy the repository with Vercel's build command `npm run build` and output directory `dist`.
 
-Do not commit `node_modules/`, `dist/`, local SQLite databases, uploaded avatars, environment files, or browser-test artifacts.
+Do not commit `node_modules/`, `dist/`, environment files, or browser-test artifacts.
