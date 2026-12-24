@@ -36,7 +36,9 @@ import {
   saveCurrentUserProfile,
   setCurrentUser,
   syncPendingTransactions,
+  syncRemoteNow,
 } from '../services/storage'
+import { canAccessPath } from '../access'
 
 interface NavItem {
   label: string
@@ -179,6 +181,9 @@ export default function AppShell() {
     'linear-gradient(145deg, #B1D1EC, #5B92C4)',
   ]
   const userAvatarBg = avatarGradients[appState.user?.avatarTone ?? 0] ?? avatarGradients[0]
+  const canAccess = (path: string) => canAccessPath(appState.user?.role, path)
+  const visibleStoreNav = storeNav.filter((item) => canAccess(item.to))
+  const visibleManagementNav = managementNav.filter((item) => canAccess(item.to))
 
   const lowStockCount = useMemo(
     () =>
@@ -224,8 +229,8 @@ export default function AppShell() {
         meta: `Sale · GH₵ ${s.total.toFixed(2)}`,
         to: `/app/sales/${s.receiptNumber}`,
       }))
-    return [...prodHits, ...salesHits, ...custHits]
-  }, [globalQuery, appState.products, appState.customers, appState.sales])
+    return [...prodHits, ...salesHits, ...custHits].filter((hit) => canAccessPath(appState.user?.role, hit.to))
+  }, [globalQuery, appState.products, appState.customers, appState.sales, appState.user?.role])
 
   const handleGlobalSearchEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter') return
@@ -236,13 +241,13 @@ export default function AppShell() {
       return
     }
     const q = globalQuery.trim().toLowerCase()
-    if (q.includes('sale') || q.includes('receipt')) navigate('/app/sales')
-    else if (q.includes('stock') || q.includes('inventory')) navigate('/app/inventory')
-    else if (q.includes('customer')) navigate('/app/customers')
-    else if (q.includes('supplier')) navigate('/app/suppliers')
-    else if (q.includes('report')) navigate('/app/reports')
-    else if (q.includes('setting')) navigate('/app/settings')
-    else navigate('/app/products')
+    const destination = q.includes('sale') || q.includes('receipt') ? '/app/sales'
+      : q.includes('stock') || q.includes('inventory') ? '/app/inventory'
+        : q.includes('customer') ? '/app/customers'
+          : q.includes('supplier') ? '/app/suppliers'
+            : q.includes('report') ? '/app/reports'
+              : q.includes('setting') ? '/app/settings' : '/app/products'
+    if (canAccess(destination)) navigate(destination)
     setSearchFocused(false)
   }
 
@@ -256,9 +261,11 @@ export default function AppShell() {
     .reduce((sum, sale) => sum + sale.total, 0)
   const notifyLowStock = appState.user?.notifyLowStock !== false
   const notifySales = appState.user?.notifySales !== false
-  const unreadNotifications = appState.notifications.filter((notification) =>
-    !notification.isRead && (notification.type.toLowerCase().includes('sale') ? notifySales : true)
-  ).length
+  const visibleNotifications = appState.notifications.filter((notification) =>
+    canAccess(notificationDestination(notification.type)) &&
+    (notifySales || !notification.type.toLowerCase().includes('sale'))
+  )
+  const unreadNotifications = visibleNotifications.filter((notification) => !notification.isRead).length
   const notifCount = unreadNotifications
 
   return (
@@ -296,7 +303,7 @@ export default function AppShell() {
 
         <nav className="u-side-nav" aria-label="Main navigation">
           {!collapsed && <div className="u-nav-group-label">Store</div>}
-          {storeNav.map((item) => {
+          {visibleStoreNav.map((item) => {
             const Icon = item.icon
             const active = item.match(location.pathname)
             return (
@@ -316,8 +323,8 @@ export default function AppShell() {
             )
           })}
 
-          {!collapsed && <div className="u-nav-group-label is-second">Management</div>}
-          {managementNav.map((item) => {
+          {visibleManagementNav.length > 0 && !collapsed && <div className="u-nav-group-label is-second">Management</div>}
+          {visibleManagementNav.map((item) => {
             const Icon = item.icon
             const active = item.match(location.pathname)
             return (
@@ -335,7 +342,7 @@ export default function AppShell() {
           })}
         </nav>
 
-        {!collapsed && (
+        {!collapsed && canAccess('/app/reports') && (
           <section className="u-rail-promo" aria-label="Live sales">
             <span className="u-rail-crown" aria-hidden="true">
               <Crown size={24} fill="currentColor" />
@@ -457,18 +464,18 @@ export default function AppShell() {
                     ))
                   ) : (
                     <>
-                      <button type="button" onClick={() => { navigate('/app/products'); setSearchFocused(false) }}>
+                      {canAccess('/app/products') && <button type="button" onClick={() => { navigate('/app/products'); setSearchFocused(false) }}>
                         <strong>Products</strong>
                         <span>Browse catalogue</span>
-                      </button>
-                      <button type="button" onClick={() => { navigate('/app/sales'); setSearchFocused(false) }}>
+                      </button>}
+                      {canAccess('/app/sales') && <button type="button" onClick={() => { navigate('/app/sales'); setSearchFocused(false) }}>
                         <strong>Sales & receipts</strong>
                         <span>View transactions</span>
-                      </button>
-                      <button type="button" onClick={() => { navigate('/app/customers'); setSearchFocused(false) }}>
+                      </button>}
+                      {canAccess('/app/customers') && <button type="button" onClick={() => { navigate('/app/customers'); setSearchFocused(false) }}>
                         <strong>Customers</strong>
                         <span>Open customer records</span>
-                      </button>
+                      </button>}
                     </>
                   )}
                 </div>
@@ -521,7 +528,7 @@ export default function AppShell() {
                       </button>
                     </div>
                   </div>
-                  {notifyLowStock && lowStockCount > 0 && (
+                  {canAccess('/app/inventory') && notifyLowStock && lowStockCount > 0 && (
                     <button
                       type="button"
                       className="u-notif-item"
@@ -534,10 +541,7 @@ export default function AppShell() {
                       </div>
                     </button>
                   )}
-                  {[...appState.notifications]
-                    .filter((notification) =>
-                      notifySales || !notification.type.toLowerCase().includes('sale')
-                    )
+                  {[...visibleNotifications]
                     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
                     .slice(0, 6)
                     .map((notification) => (
@@ -570,7 +574,7 @@ export default function AppShell() {
                       </div>
                     </button>
                   )}
-                  {appState.notifications.length === 0 && (!notifyLowStock || lowStockCount === 0) && appState.heldSales.length === 0 && (
+                  {visibleNotifications.length === 0 && (!canAccess('/app/inventory') || !notifyLowStock || lowStockCount === 0) && appState.heldSales.length === 0 && (
                     <div className="u-sync-empty">You’re all caught up.</div>
                   )}
                 </div>
@@ -653,12 +657,15 @@ export default function AppShell() {
               type="button"
               className="u-btn u-btn-primary u-sync-btn"
               onClick={() => {
-                const count = syncPendingTransactions(userName)
-                setSyncMessage(
-                  count > 0
-                    ? `Synchronized ${count} pending transaction${count === 1 ? '' : 's'}.`
-                    : 'All cloud records are already up to date.',
-                )
+                void (async () => {
+                  const count = syncPendingTransactions(userName)
+                  await syncRemoteNow()
+                  setSyncMessage(
+                    count > 0
+                      ? `Synchronized ${count} pending transaction${count === 1 ? '' : 's'}.`
+                      : 'All cloud records are already up to date.',
+                  )
+                })()
               }}
             >
               <RefreshCw size={16} /> Sync now

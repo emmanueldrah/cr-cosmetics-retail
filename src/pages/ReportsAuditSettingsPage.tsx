@@ -31,7 +31,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { loadState, syncPendingTransactions, updateState } from '../services/storage'
+import { loadState, syncPendingTransactions, syncRemoteNow, updateState } from '../services/storage'
 import { exportCsv } from '../utils/exportCsv'
 import ProductThumb from '../components/ProductThumb'
 
@@ -476,20 +476,21 @@ function SettingsPage() {
         taxMode,
         autoSync,
       },
-    }))
+    }), true)
     setTimeout(() => {
       setSaving(false)
       setSavedToast('Store preferences saved successfully.')
     }, 260)
   }
 
-  const runSyncNow = () => {
+  const runSyncNow = async () => {
     const synced = syncPendingTransactions()
+    await syncRemoteNow()
     setPendingCount(0)
     setSavedToast(
       synced > 0
         ? `Synchronized ${synced} pending transaction${synced === 1 ? '' : 's'}.`
-        : 'All local transactions are already synchronized.',
+        : 'Workspace changes are synchronized with Neon.',
     )
   }
 
@@ -612,7 +613,7 @@ function SettingsPage() {
                   {pendingCount} transaction{pendingCount === 1 ? '' : 's'} waiting
                 </div>
               </div>
-              <button type="button" className="u-btn u-btn-soft u-btn-sm" onClick={runSyncNow}>
+              <button type="button" className="u-btn u-btn-soft u-btn-sm" onClick={() => void runSyncNow()}>
                 <RefreshCw size={14} /> Sync now
               </button>
             </div>

@@ -20,8 +20,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { createStaffAccount, loadState, updateState } from '../services/storage'
+import { createStaffAccount, deleteStaffAccount, loadState, updateStaffAccount, updateState } from '../services/storage'
 import { exportCsv } from '../utils/exportCsv'
+
+function canAdministerStaff(role?: string) {
+  return role === 'Owner' || role === 'Super Admin' || role === 'Administrator'
+}
 
 function initials(name: string) {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((s) => s[0]?.toUpperCase() || '').join('') || 'CR'
@@ -83,7 +87,8 @@ export default function RelationshipPage() {
   }[mode]
 
   const isNew = location.pathname.endsWith('/new')
-  if (isNew) return <CreateForm mode={mode} onSaved={() => setState(loadState())} />
+  const canManageStaff = canAdministerStaff(state.user?.role)
+  if (isNew) return <CreateForm mode={mode} canManageStaff={canManageStaff} onSaved={() => setState(loadState())} />
   const detailId = purchaseId || supplierId || customerId || staffId
   if (detailId) {
     return (
@@ -91,6 +96,7 @@ export default function RelationshipPage() {
         mode={mode}
         id={detailId}
         state={state}
+        canManageStaff={canManageStaff}
         onUpdated={() => setState(loadState())}
         onBack={() => navigate(`/app/${mode}`)}
       />
@@ -115,18 +121,23 @@ export default function RelationshipPage() {
           ? state.customers.map((x) => [x.name, x.phone, x.loyalty, `GH₵ ${x.purchases.toLocaleString()}`, x.lastPurchase, x.preference])
           : staffRows
 
-  const filtered = data.filter((r) => {
-    const matchesQuery = r.join(' ').toLowerCase().includes(query.toLowerCase())
-    const matchesStatus = statusFilter === 'All statuses' || r.some((cell) => String(cell).toLowerCase() === statusFilter.toLowerCase())
-    return matchesQuery && matchesStatus
-  })
+  const filteredRows = data
+    .map((cells, index) => ({ cells, index }))
+    .filter(({ cells: r }) => {
+      const matchesQuery = r.join(' ').toLowerCase().includes(query.toLowerCase())
+      const matchesStatus = statusFilter === 'All statuses' || r.some((cell) => String(cell).toLowerCase() === statusFilter.toLowerCase())
+      return matchesQuery && matchesStatus
+    })
+  const filtered = filteredRows.map(({ cells }) => cells)
 
   const statusOptions =
     mode === 'purchases'
       ? ['All statuses', 'Received', 'Partially received', 'Submitted', 'Draft']
       : mode === 'customers'
         ? ['All statuses', 'Gold', 'Silver', 'None']
-        : ['All statuses', 'Active']
+        : mode === 'staff'
+          ? ['All statuses', 'Active', 'Inactive']
+          : ['All statuses']
 
   const renderBadge = (val: string) => {
     const v = val.toLowerCase()
@@ -134,7 +145,7 @@ export default function RelationshipPage() {
     if (v === 'gold') return <span className="u-badge amber">{val}</span>
     if (v === 'silver') return <span className="u-badge sky">{val}</span>
     if (v.includes('submitted') || v.includes('partial')) return <span className="u-badge amber">{val}</span>
-    if (v === 'draft' || v === 'none') return <span className="u-badge neutral">{val}</span>
+    if (v === 'draft' || v === 'none' || v === 'inactive') return <span className="u-badge neutral">{val}</span>
     return val
   }
 
@@ -195,9 +206,11 @@ export default function RelationshipPage() {
           >
             <Download size={15} /> Export
           </button>
-          <button type="button" className="u-btn u-btn-primary" onClick={() => navigate(`/app/${mode}/new`)}>
-            <Plus size={15} /> {meta.addLabel}
-          </button>
+          {!(mode === 'staff' && !canManageStaff) && (
+            <button type="button" className="u-btn u-btn-primary" onClick={() => navigate(`/app/${mode}/new`)}>
+              <Plus size={15} /> {meta.addLabel}
+            </button>
+          )}
         </div>
       </section>
 
@@ -250,8 +263,8 @@ export default function RelationshipPage() {
                   </td>
                 </tr>
               ) : (
-                filtered.map((row, i) => (
-                  <tr key={i} className="is-clickable" onClick={() => navigate(`/app/${mode}/${i + 1}`)}>
+                filteredRows.map(({ cells: row, index: sourceIndex }, i) => (
+                  <tr key={sourceIndex} className="is-clickable" onClick={() => navigate(`/app/${mode}/${sourceIndex + 1}`)}>
                     {row.map((cell, j) => (
                       <td key={j}>
                         {j === 0 ? (
@@ -273,7 +286,7 @@ export default function RelationshipPage() {
                         aria-label={`Open ${row[0]}`}
                         onClick={(e) => {
                           e.stopPropagation()
-                          navigate(`/app/${mode}/${i + 1}`)
+                          navigate(`/app/${mode}/${sourceIndex + 1}`)
                         }}
                       >
                         <ArrowUpRight size={14} />
@@ -302,12 +315,14 @@ function RelationshipDetail({
   mode,
   id,
   state,
+  canManageStaff,
   onUpdated,
   onBack,
 }: {
   mode: string
   id: string
   state: ReturnType<typeof loadState>
+  canManageStaff: boolean
   onUpdated: () => void
   onBack: () => void
 }) {
@@ -324,13 +339,19 @@ function RelationshipDetail({
   const [editing, setEditing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [savedMsg, setSavedMsg] = useState('')
+  const [formError, setFormError] = useState('')
+  const [deleteError, setDeleteError] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [f1, setF1] = useState('')
   const [f2, setF2] = useState('')
   const [f3, setF3] = useState('')
   const [f4, setF4] = useState('')
+  const staffReadOnly = mode === 'staff' && !canManageStaff
 
   const openEdit = () => {
     if (!record) return
+    setFormError('')
     if (mode === 'purchases' && 'supplier' in record) {
       setF1(record.supplier)
       setF2(String(record.total))
@@ -355,9 +376,57 @@ function RelationshipDetail({
     setEditing(true)
   }
 
-  const saveEdit = (e: React.FormEvent) => {
+  const saveEdit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!record) return
+    if (!record || savingEdit) return
+    setFormError('')
+    if (mode === 'staff') {
+      if (!('role' in record)) return
+      setSavingEdit(true)
+      try {
+        const updated = await updateStaffAccount(record.id, {
+          name: f1.trim(),
+          email: f2.trim(),
+          role: f3,
+          isActive: f4 !== 'Inactive',
+        })
+        const now = new Date().toISOString()
+        updateState((s) => ({
+          ...s,
+          user: s.user && s.user.id === updated.id
+            ? { ...s.user, name: updated.name, email: updated.email, role: updated.role as typeof s.user.role }
+            : s.user,
+          staff: s.staff.map((member) => (
+            member.id === updated.id
+              ? {
+                  ...member,
+                  name: updated.name,
+                  email: updated.email,
+                  role: updated.role,
+                  status: updated.isActive === false ? 'Inactive' : 'Active',
+                }
+              : member
+          )),
+          auditLogs: [{
+            id: `aud-${Date.now()}`,
+            createdAt: now,
+            actor: s.user?.name || 'CR Admin',
+            action: `Updated staff account (${updated.role})`,
+            module: 'Staff',
+            entity: updated.email,
+            device: 'Back office',
+          }, ...s.auditLogs],
+        }))
+        onUpdated()
+        setEditing(false)
+        setSavedMsg('Staff account updated successfully.')
+      } catch (error) {
+        setFormError(error instanceof Error ? error.message : 'The staff account could not be updated.')
+      } finally {
+        setSavingEdit(false)
+      }
+      return
+    }
     updateState((s) => {
       const now = new Date().toISOString()
       const log = {
@@ -395,19 +464,10 @@ function RelationshipDetail({
           auditLogs: [log, ...s.auditLogs],
         }
       }
-      if (mode === 'customers') {
-        return {
-          ...s,
-          customers: s.customers.map((x, i) =>
-            i === index ? { ...x, name: f1, phone: f2, email: f3, loyalty: (f4 as typeof x.loyalty) || x.loyalty } : x,
-          ),
-          auditLogs: [log, ...s.auditLogs],
-        }
-      }
       return {
         ...s,
-        staff: s.staff.map((x, i) =>
-          i === index ? { ...x, name: f1, email: f2, role: f3, status: (f4 as typeof x.status) || x.status } : x,
+        customers: s.customers.map((x, i) =>
+          i === index ? { ...x, name: f1, phone: f2, email: f3, loyalty: (f4 as typeof x.loyalty) || x.loyalty } : x,
         ),
         auditLogs: [log, ...s.auditLogs],
       }
@@ -417,13 +477,39 @@ function RelationshipDetail({
     setSavedMsg('Record updated successfully.')
   }
 
-  const removeRecord = () => {
-    if (!record) return
+  const removeRecord = async () => {
+    if (!record || deleting) return
+    setDeleteError('')
+    if (mode === 'staff') {
+      setDeleting(true)
+      try {
+        await deleteStaffAccount(record.id)
+        updateState((s) => ({
+          ...s,
+          staff: s.staff.filter((member) => member.id !== record.id),
+          auditLogs: [{
+            id: `aud-${Date.now()}`,
+            createdAt: new Date().toISOString(),
+            actor: s.user?.name || 'CR Admin',
+            action: 'Deleted staff account',
+            module: 'Staff',
+            entity: 'email' in record ? record.email : record.id,
+            device: 'Back office',
+          }, ...s.auditLogs],
+        }))
+        onUpdated()
+        onBack()
+      } catch (error) {
+        setDeleteError(error instanceof Error ? error.message : 'The staff account could not be deleted.')
+      } finally {
+        setDeleting(false)
+      }
+      return
+    }
     updateState((s) => {
       if (mode === 'purchases') return { ...s, purchaseOrders: s.purchaseOrders.filter((_, i) => i !== index) }
       if (mode === 'suppliers') return { ...s, suppliers: s.suppliers.filter((_, i) => i !== index) }
-      if (mode === 'customers') return { ...s, customers: s.customers.filter((_, i) => i !== index) }
-      return { ...s, staff: s.staff.filter((_, i) => i !== index) }
+      return { ...s, customers: s.customers.filter((_, i) => i !== index) }
     })
     onUpdated()
     onBack()
@@ -487,12 +573,12 @@ function RelationshipDetail({
         <button type="button" className="u-back-link" onClick={onBack}>
           <ChevronLeft size={16} /> Back to {title.toLowerCase()}s
         </button>
-        {record && (
+        {record && !staffReadOnly && (
           <div className="u-toolbar-actions">
             <button type="button" className="u-btn u-btn-soft" onClick={openEdit}>
               <Pencil size={14} /> Edit record
             </button>
-            <button type="button" className="u-btn u-btn-danger" onClick={() => setConfirmDelete(true)}>
+            <button type="button" className="u-btn u-btn-danger" onClick={() => { setDeleteError(''); setConfirmDelete(true) }}>
               <Trash2 size={14} /> Delete
             </button>
           </div>
@@ -595,30 +681,36 @@ function RelationshipDetail({
                 )}
               </label>
             </div>
+            {formError && <div className="u-alert warn" role="alert">{formError}</div>}
             <div className="u-modal-actions">
               <button type="button" className="u-btn u-btn-soft" onClick={() => setEditing(false)}>Cancel</button>
-              <button type="submit" className="u-btn u-btn-primary"><Save size={15} /> Save changes</button>
+              <button type="submit" className="u-btn u-btn-primary" disabled={savingEdit}><Save size={15} /> {savingEdit ? 'Saving…' : 'Save changes'}</button>
             </div>
           </form>
         </div>
       )}
 
       {confirmDelete && (
-        <div className="u-modal-backdrop" onClick={() => setConfirmDelete(false)}>
+        <div className="u-modal-backdrop" onClick={() => { if (!deleting) setConfirmDelete(false) }}>
           <section className="u-modal" onClick={(e) => e.stopPropagation()}>
             <div className="u-modal-head">
               <div>
                 <span className="u-eyebrow">Confirm deletion</span>
                 <h2>Remove {name}?</h2>
               </div>
-              <button type="button" className="u-icon-circle" onClick={() => setConfirmDelete(false)} aria-label="Close"><X size={17} /></button>
+              <button type="button" className="u-icon-circle" onClick={() => setConfirmDelete(false)} aria-label="Close" disabled={deleting}><X size={17} /></button>
             </div>
             <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
-              This removes the {title.toLowerCase()} record from this terminal&apos;s local data.
+              {mode === 'staff'
+                ? 'This permanently deletes the staff sign-in account. Team members with recorded sales or stock activity must be deactivated instead.'
+                : `This removes the ${title.toLowerCase()} record from the store workspace.`}
             </p>
+            {deleteError && <div className="u-alert warn" role="alert" style={{ marginTop: 12 }}>{deleteError}</div>}
             <div className="u-modal-actions">
-              <button type="button" className="u-btn u-btn-soft" onClick={() => setConfirmDelete(false)}>Cancel</button>
-              <button type="button" className="u-btn u-btn-berry" onClick={removeRecord}>Delete record</button>
+              <button type="button" className="u-btn u-btn-soft" onClick={() => setConfirmDelete(false)} disabled={deleting}>Cancel</button>
+              <button type="button" className="u-btn u-btn-berry" onClick={() => void removeRecord()} disabled={deleting}>
+                {deleting ? 'Deleting…' : 'Delete record'}
+              </button>
             </div>
           </section>
         </div>
@@ -627,23 +719,62 @@ function RelationshipDetail({
   )
 }
 
-function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
+function CreateForm({ mode, canManageStaff, onSaved }: { mode: string; canManageStaff: boolean; onSaved: () => void }) {
   const navigate = useNavigate()
   const [name, setName] = useState('')
   const [detail, setDetail] = useState('')
-  const [extra, setExtra] = useState('')
+  const [extra, setExtra] = useState(mode === 'staff' ? 'Manager' : '')
   const [password, setPassword] = useState('')
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
 
   const title = mode === 'purchases' ? 'Purchase order' : mode === 'suppliers' ? 'Supplier' : mode === 'customers' ? 'Customer' : 'Team member'
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
-    setSaving(true)
-    try {
-      if (mode === 'staff') {
-        await createStaffAccount({ name, email: detail, role: extra || 'Manager', password })
+    if (saving) return
+    setError('')
+    if (mode === 'staff') {
+      if (!canManageStaff) {
+        setError('Administrator access is required to create staff accounts.')
+        return
       }
+      setSaving(true)
+      try {
+        const created = await createStaffAccount({ name: name.trim(), email: detail.trim(), role: extra || 'Manager', password })
+        updateState((s) => ({
+          ...s,
+          staff: [
+            ...s.staff.filter((member) => member.id !== created.id),
+            {
+              id: created.id,
+              name: created.name,
+              role: created.role,
+              email: created.email,
+              store: s.store.name || 'CR Cosmetics',
+              status: (created.isActive === false ? 'Inactive' : 'Active') as 'Active' | 'Inactive',
+              sales: 0,
+            },
+          ].sort((a, b) => a.name.localeCompare(b.name)),
+          auditLogs: [{
+            id: `aud-${Date.now()}`,
+            createdAt: new Date().toISOString(),
+            actor: s.user?.name || 'CR Admin',
+            action: `Created staff account (${created.role})`,
+            module: 'Staff',
+            entity: created.email,
+            device: 'Back office',
+          }, ...s.auditLogs],
+        }))
+        onSaved()
+        navigate('/app/staff')
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : 'Could not save this staff account.')
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
     updateState((s) => {
       if (mode === 'suppliers') {
         return {
@@ -663,44 +794,25 @@ function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
           ],
         }
       }
-      if (mode === 'staff') {
-        return {
-          ...s,
-          staff: [
-            { id: `staff-${Date.now()}`, name, role: extra || 'Manager', email: detail, store: 'CR Cosmetics', status: 'Active', sales: 0 },
-            ...s.staff,
-          ],
-        }
+      return {
+        ...s,
+        purchaseOrders: [
+          {
+            id: `po-${Date.now()}`,
+            number: `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(s.purchaseOrders.length + 1).padStart(3, '0')}`,
+            supplier: name,
+            createdAt: new Date().toISOString().slice(0, 10),
+            deliveryAt: extra || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+            total: Number(detail) || 0,
+            paid: 0,
+            status: 'Draft',
+          },
+          ...s.purchaseOrders,
+        ],
       }
-      if (mode === 'purchases') {
-        return {
-          ...s,
-          purchaseOrders: [
-            {
-              id: `po-${Date.now()}`,
-              number: `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(s.purchaseOrders.length + 1).padStart(3, '0')}`,
-              supplier: name,
-              createdAt: new Date().toISOString().slice(0, 10),
-              deliveryAt: extra || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
-              total: Number(detail) || 0,
-              paid: 0,
-              status: 'Draft',
-            },
-            ...s.purchaseOrders,
-          ],
-        }
-      }
-      return s
     })
-    setTimeout(() => {
-      setSaving(false)
-      onSaved()
-      navigate(`/app/${mode}`)
-    }, 260)
-    } catch (reason) {
-      setSaving(false)
-      window.alert(reason instanceof Error ? reason.message : 'Could not save this staff account.')
-    }
+    onSaved()
+    navigate(`/app/${mode}`)
   }
 
   return (
@@ -727,6 +839,10 @@ function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
             <p>Changes are saved to the secure store workspace.</p>
           </div>
         </div>
+        {mode === 'staff' && !canManageStaff && (
+          <div className="u-alert warn" role="alert">Administrator access is required to create staff accounts.</div>
+        )}
+        {error && <div className="u-alert warn" role="alert" style={{ marginBottom: 14 }}>{error}</div>}
         <div className="u-form-grid">
           <label className="u-field">
             {mode === 'purchases' ? 'Supplier name' : 'Full name'}
@@ -773,7 +889,7 @@ function CreateForm({ mode, onSaved }: { mode: string; onSaved: () => void }) {
         </div>
         <div className="u-modal-actions" style={{ marginTop: 18 }}>
           <button type="button" className="u-btn u-btn-soft" onClick={() => navigate(`/app/${mode}`)}>Cancel</button>
-          <button type="submit" className="u-btn u-btn-primary" disabled={saving}>
+          <button type="submit" className="u-btn u-btn-primary" disabled={saving || (mode === 'staff' && !canManageStaff)}>
             <Save size={15} /> {saving ? 'Saving…' : 'Save record'}
           </button>
         </div>

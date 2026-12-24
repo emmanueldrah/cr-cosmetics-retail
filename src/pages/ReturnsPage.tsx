@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { CheckCircle2, Pause, RotateCcw, Search, Sparkles } from 'lucide-react'
-import { loadState, updateState } from '../services/storage'
+import { loadState, refundSaleRemote } from '../services/storage'
 import ProductThumb from '../components/ProductThumb'
 
 export default function ReturnsPage() {
@@ -13,6 +13,8 @@ export default function ReturnsPage() {
   const [restockItems, setRestockItems] = useState(true)
   const [returnQtyMap, setReturnQtyMap] = useState<Record<string, number>>({})
   const [completed, setCompleted] = useState<{ receipt: string; amount: number; units: number } | null>(null)
+  const [refunding, setRefunding] = useState(false)
+  const [refundError, setRefundError] = useState('')
 
   const sale = state.sales.find((s) => s.receiptNumber.toLowerCase().includes(query.trim().toLowerCase()))
 
@@ -30,8 +32,8 @@ export default function ReturnsPage() {
     }, 0)
   }, [sale, returnQtyMap, selectedUnits])
 
-  const refund = () => {
-    if (!sale) return
+  const refund = async () => {
+    if (!sale || refunding) return
     const isFullDefault = selectedUnits === 0
     const returnItems = sale.items
       .map((item) => ({
@@ -39,59 +41,30 @@ export default function ReturnsPage() {
         retQty: isFullDefault ? item.quantity : Math.min(item.quantity, Math.max(0, returnQtyMap[item.variantId] ?? 0)),
       }))
       .filter((item) => item.retQty > 0)
-
     const unitsReturned = returnItems.reduce((sum, item) => sum + item.retQty, 0)
-    const now = new Date().toISOString()
-
-    updateState((s) => {
-      const nextMovements = [...s.inventoryMovements]
-      const nextProducts = restockItems
-        ? s.products.map((product) => {
-            let modified = false
-            const variants = product.variants.map((variant) => {
-              const matched = returnItems.find((r) => r.variantId === variant.id)
-              if (!matched) return variant
-              modified = true
-              nextMovements.unshift({
-                id: `mov-ret-${Date.now()}-${variant.id}`,
-                createdAt: now,
-                product: product.name,
-                variant: variant.name,
-                type: 'Return',
-                before: variant.stock,
-                changed: matched.retQty,
-                after: variant.stock + matched.retQty,
-                user: s.user?.name || 'CR Admin',
-                reference: sale.receiptNumber,
-              })
-              return { ...variant, stock: variant.stock + matched.retQty }
-            })
-            return modified ? { ...product, variants } : product
-          })
-        : s.products
-
-      return {
-        ...s,
-        products: nextProducts,
-        inventoryMovements: nextMovements,
-        sales: s.sales.map((x) => (x.id === sale.id ? { ...x, status: 'Refunded' } : x)),
-        auditLogs: [
-          {
-            id: `aud-${Date.now()}`,
-            createdAt: now,
-            actor: s.user?.name || 'CR Admin',
-            action: `Refund issued (${unitsReturned} unit${unitsReturned === 1 ? '' : 's'} · ${reason})`,
-            module: 'Sales',
-            entity: sale.receiptNumber,
-            device: 'Store terminal',
-          },
-          ...s.auditLogs,
-        ],
-      }
-    })
-    setCompleted({ receipt: sale.receiptNumber, amount: refundAmount, units: unitsReturned })
-    setReturnQtyMap({})
-    setState(loadState())
+    if (!unitsReturned) {
+      setRefundError('Choose at least one unit to return.')
+      return
+    }
+    setRefunding(true)
+    setRefundError('')
+    try {
+      const result = await refundSaleRemote({
+        saleId: sale.id,
+        receiptNumber: sale.receiptNumber,
+        items: isFullDefault ? [] : returnItems.map((item) => ({ variantId: item.variantId, quantity: item.retQty })),
+        restock: restockItems,
+        reason,
+        refundMethod,
+      })
+      setCompleted({ receipt: sale.receiptNumber, amount: result.refundAmount, units: result.unitsReturned || unitsReturned })
+      setReturnQtyMap({})
+      setState(loadState())
+    } catch (error) {
+      setRefundError(error instanceof Error ? error.message : 'The refund could not be completed.')
+    } finally {
+      setRefunding(false)
+    }
   }
 
   return (
@@ -228,8 +201,9 @@ export default function ReturnsPage() {
               <span>Refund amount</span>
               <strong>GH₵ {refundAmount.toFixed(2)}</strong>
             </div>
-            <button type="button" className="u-btn u-btn-primary" onClick={refund} disabled={sale.status === 'Refunded'}>
-              {sale.status === 'Refunded' ? 'Already refunded' : 'Confirm refund'}
+            {refundError && <div className="u-alert warn" role="alert">{refundError}</div>}
+            <button type="button" className="u-btn u-btn-primary" onClick={() => void refund()} disabled={sale.status === 'Refunded' || refunding}>
+              {sale.status === 'Refunded' ? 'Already refunded' : refunding ? 'Processing refund…' : 'Confirm refund'}
             </button>
           </aside>
         </div>

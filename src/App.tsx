@@ -2,6 +2,8 @@ import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import AppShell from './layouts/AppShell'
 const LoginPage = lazy(() => import('./pages/AuthPages').then((module) => ({ default: module.LoginPage })))
+const ForgotPasswordPage = lazy(() => import('./pages/AuthPages').then((module) => ({ default: module.ForgotPasswordPage })))
+const ResetPasswordPage = lazy(() => import('./pages/AuthPages').then((module) => ({ default: module.ResetPasswordPage })))
 const CashierLoginPage = lazy(() => import('./pages/AuthPages').then((module) => ({ default: module.CashierLoginPage })))
 const OverviewPage = lazy(() => import('./pages/OverviewMarket'))
 const POSPage = lazy(() => import('./pages/POSPage'))
@@ -22,6 +24,8 @@ export default function App() {
       <Suspense fallback={<div className="route-loading" role="status">Loading page...</div>}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/cashier-login" element={<CashierLoginPage />} />
 
           <Route element={<ProtectedRoute><AppShell /></ProtectedRoute>}>

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowUpRight,
@@ -18,9 +18,11 @@ import {
   ShoppingBag,
   Sparkles,
 } from 'lucide-react'
-import { loadState, updateState } from '../services/storage'
+import { closeShiftRemote, loadState, refundSaleRemote } from '../services/storage'
+import type { PosShift } from '../types/domain'
 import { exportCsv } from '../utils/exportCsv'
 import ProductThumb from '../components/ProductThumb'
+import { canAccessPath } from '../access'
 
 function initials(name: string) {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((s) => s[0]?.toUpperCase() || '').join('') || 'CR'
@@ -31,6 +33,9 @@ export default function SalesShiftPage() {
   const params = useParams()
   const navigate = useNavigate()
   const [state] = useState(loadState)
+  const canViewHeldSales = canAccessPath(state.user?.role, '/pos/held-sales')
+  const canProcessReturns = canAccessPath(state.user?.role, '/pos/returns')
+  const canCloseShift = canAccessPath(state.user?.role, '/pos/shift-close')
   const [query, setQuery] = useState('')
   const [paymentFilter, setPaymentFilter] = useState('All payments')
   const [statusFilter, setStatusFilter] = useState('All statuses')
@@ -93,15 +98,15 @@ export default function SalesShiftPage() {
           <button type="button" className="u-subtab active" onClick={() => navigate('/app/sales')}>
             <ReceiptText size={14} /> All receipts
           </button>
-          <button type="button" className="u-subtab" onClick={() => navigate('/pos/held-sales')}>
+          {canViewHeldSales && <button type="button" className="u-subtab" onClick={() => navigate('/pos/held-sales')}>
             <Clock3 size={14} /> Held sales {state.heldSales.length > 0 ? `(${state.heldSales.length})` : ''}
-          </button>
-          <button type="button" className="u-subtab" onClick={() => navigate('/pos/returns')}>
+          </button>}
+          {canProcessReturns && <button type="button" className="u-subtab" onClick={() => navigate('/pos/returns')}>
             <RotateCcw size={14} /> Returns
-          </button>
-          <button type="button" className="u-subtab" onClick={() => navigate('/pos/shift-close')}>
+          </button>}
+          {canCloseShift && <button type="button" className="u-subtab" onClick={() => navigate('/pos/shift-close')}>
             <Banknote size={14} /> Shift close
-          </button>
+          </button>}
         </div>
         <div className="u-toolbar-actions">
           <span className="u-chip-btn"><CalendarDays size={13} /> Today · Recent</span>
@@ -251,9 +256,12 @@ export default function SalesShiftPage() {
 
 function SaleDetailPage({ saleId }: { saleId: string }) {
   const navigate = useNavigate()
-  const state = loadState()
+  const [state, setState] = useState(loadState)
   const sale = state.sales.find((s) => s.receiptNumber === saleId)
   const [voided, setVoided] = useState(sale?.status === 'Refunded')
+  const [refunding, setRefunding] = useState(false)
+  const [refundError, setRefundError] = useState('')
+  const canRefund = ['Owner', 'Super Admin', 'Administrator', 'Manager'].includes(state.user?.role || '')
 
   if (!sale) {
     return (
@@ -277,12 +285,25 @@ function SaleDetailPage({ saleId }: { saleId: string }) {
   const items = sale.items
   const total = sale.total
 
-  const refund = () => {
-    updateState((s) => ({
-      ...s,
-      sales: s.sales.map((x) => (x.id === sale.id ? { ...x, status: 'Refunded' } : x)),
-    }))
-    setVoided(true)
+  const refund = async () => {
+    if (voided || refunding) return
+    setRefunding(true)
+    setRefundError('')
+    try {
+      await refundSaleRemote({
+        saleId: sale.id,
+        receiptNumber: sale.receiptNumber,
+        restock: true,
+        reason: 'Refund from receipt',
+        refundMethod: 'Original payment',
+      })
+      setVoided(true)
+      setState(loadState())
+    } catch (error) {
+      setRefundError(error instanceof Error ? error.message : 'The refund could not be completed.')
+    } finally {
+      setRefunding(false)
+    }
   }
 
   return (
@@ -295,9 +316,11 @@ function SaleDetailPage({ saleId }: { saleId: string }) {
           <button type="button" className="u-btn u-btn-soft" onClick={() => window.print()}>
             <Printer size={15} /> Reprint receipt
           </button>
-          <button type="button" className="u-btn u-btn-danger" disabled={voided} onClick={refund}>
-            <RotateCcw size={15} /> {voided ? 'Refunded' : 'Issue refund'}
-          </button>
+          {canRefund && (
+            <button type="button" className="u-btn u-btn-danger" disabled={voided || refunding} onClick={() => void refund()}>
+              <RotateCcw size={15} /> {voided ? 'Refunded' : refunding ? 'Refunding…' : 'Issue refund'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -316,8 +339,11 @@ function SaleDetailPage({ saleId }: { saleId: string }) {
 
       {voided && (
         <div className="u-alert success">
-          <CheckCircle2 size={17} /> Refund completed. This sale has been marked as refunded.
+          <CheckCircle2 size={17} /> Refund completed. The receipt was updated and stock levels were reconciled.
         </div>
+      )}
+      {refundError && (
+        <div className="u-alert warn" role="alert">{refundError}</div>
       )}
 
       <div className="u-detail-grid">
@@ -365,17 +391,74 @@ function SaleDetailPage({ saleId }: { saleId: string }) {
 
 function ShiftClosePage() {
   const navigate = useNavigate()
-  const state = loadState()
-  const shift = state.shifts[0]
-  const completed = state.sales.filter((sale) => sale.status === 'Completed')
-  const gross = completed.reduce((sum, sale) => sum + sale.total, 0)
-  const totalBy = (method: string) => completed.filter((sale) => sale.payment.method === method).reduce((sum, sale) => sum + sale.total, 0)
-  const expectedCash = shift ? shift.expectedCash : totalBy('Cash')
-  const [closed, setClosed] = useState(false)
-  const [counted, setCounted] = useState(String(expectedCash))
-  const variance = (Number(counted) || 0) - expectedCash
-  const cashier = shift?.cashier || state.user?.name || 'CR Admin'
-  const openedAt = shift ? new Date(shift.openedAt).toLocaleString('en-GH') : 'not recorded'
+  const [state, setState] = useState(loadState)
+  const [closedShift, setClosedShift] = useState<PosShift | null>(null)
+  const [now] = useState(() => new Date())
+  const [closing, setClosing] = useState(false)
+  const [closeError, setCloseError] = useState('')
+  const [notes, setNotes] = useState('')
+
+  useEffect(() => {
+    const sync = () => setState(loadState())
+    window.addEventListener('cr-state-change', sync)
+    return () => window.removeEventListener('cr-state-change', sync)
+  }, [])
+
+  const openShift = state.shifts.find((entry) => entry.status === 'OPEN')
+  const lastClosed = state.shifts
+    .filter((entry) => entry.status !== 'OPEN' && entry.closedAt)
+    .map((entry) => new Date(entry.closedAt as string))
+    .filter((date) => !Number.isNaN(date.getTime()) && date.getTime() <= now.getTime())
+    .sort((a, b) => b.getTime() - a.getTime())[0]
+  const startOfDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
+  const openedAtDate = openShift?.openedAt ? new Date(openShift.openedAt) : null
+  const periodStart = openedAtDate && !Number.isNaN(openedAtDate.getTime()) && openedAtDate <= now
+    ? openedAtDate
+    : lastClosed && lastClosed > startOfDay
+      ? lastClosed
+      : startOfDay
+  const periodSales = state.sales.filter((sale) => (
+    sale.status === 'Completed' && new Date(sale.createdAt).getTime() >= periodStart.getTime() && new Date(sale.createdAt).getTime() <= now.getTime()
+  ))
+  const totalBy = (method: string) => periodSales.filter((sale) => sale.payment.method === method).reduce((sum, sale) => sum + sale.total, 0)
+  const openingCash = openShift ? Number(openShift.openingCash) || 0 : 0
+  const expectedCash = closedShift ? closedShift.expectedCash : openingCash + totalBy('Cash')
+  const gross = closedShift?.grossSales ?? periodSales.reduce((sum, sale) => sum + sale.total, 0)
+  const completedCount = closedShift?.completedSales ?? periodSales.length
+  const [counted, setCounted] = useState(() => (openingCash + totalBy('Cash')).toFixed(2))
+  const countedNumber = Number(counted)
+  const variance = (closedShift ? closedShift.actualCash : Number.isFinite(countedNumber) ? countedNumber : 0) - expectedCash
+  const cashier = closedShift?.cashier || openShift?.cashier || state.user?.name || 'CR Admin'
+  const openedAt = new Date(openShift?.openedAt || periodStart).toLocaleString('en-GH')
+  const closed = Boolean(closedShift)
+
+  const closeShift = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (closing || closed) return
+    if (!Number.isFinite(countedNumber) || countedNumber < 0) {
+      setCloseError('Enter the physical cash counted in the drawer.')
+      return
+    }
+    setClosing(true)
+    setCloseError('')
+    try {
+      const result = await closeShiftRemote({ countedCash: countedNumber, notes: notes.trim() || undefined })
+      setClosedShift(result.shift)
+      setState(loadState())
+    } catch (error) {
+      setCloseError(error instanceof Error ? error.message : 'The shift could not be closed.')
+    } finally {
+      setClosing(false)
+    }
+  }
+
+  const methodTotal = (method: string) => {
+    if (!closedShift) return totalBy(method)
+    if (method === 'Cash') return closedShift.cashSales ?? 0
+    if (method === 'Mobile Money') return closedShift.mobileMoneySales ?? 0
+    if (method === 'Card') return closedShift.cardSales ?? 0
+    return closedShift.bankTransferSales ?? 0
+  }
 
   return (
     <div className="u-page">
@@ -398,9 +481,11 @@ function ShiftClosePage() {
 
       <section className="u-hero is-amber">
         <div className="u-hero-body">
-          <span className="u-eyebrow">End of day register</span>
-          <h2>Close shift & reconcile drawer</h2>
-          <p>{cashier} · Shift opened {openedAt} · Status {shift?.status || 'not recorded'} · Confirm cash count before generating Z-report.</p>
+          <span className="u-eyebrow">{closed ? 'Z-report generated' : 'End of day register'}</span>
+          <h2>{closed ? `Z-report ${closedShift?.reportNumber || ''}` : 'Close shift & reconcile drawer'}</h2>
+          <p>
+            {cashier} · Period from {openedAt} · {closed ? `Closed ${closedShift?.closedAt ? new Date(closedShift.closedAt).toLocaleString('en-GH') : 'just now'}` : `Status ${openShift?.status || 'period since last close'}`} · Confirm cash count before generating Z-report.
+          </p>
         </div>
         <div className="u-hero-chip">
           <span>Expected cash</span>
@@ -409,30 +494,59 @@ function ShiftClosePage() {
         </div>
       </section>
 
-      <div className="u-detail-grid">
+      {closeError && (
+        <div className="u-alert warn" role="alert">{closeError}</div>
+      )}
+
+      <form className="u-detail-grid" onSubmit={closeShift}>
         <section className="u-panel">
           <div className="u-section-title">
             <span className="u-section-icon amber"><Banknote size={19} /></span>
             <div>
               <h2>Cash drawer count</h2>
-              <p>Enter the physical cash counted in the register</p>
+              <p>{closed ? 'Counted cash recorded on the closed shift' : 'Enter the physical cash counted in the register'}</p>
             </div>
           </div>
           <div className="u-form-grid">
+            <label className="u-field">
+              Opening cash (GH₵)
+              <input className="u-input" value={`GH₵ ${openingCash.toFixed(2)}`} readOnly />
+            </label>
             <label className="u-field">
               Expected cash (GH₵)
               <input className="u-input" value={`GH₵ ${expectedCash.toFixed(2)}`} readOnly />
             </label>
             <label className="u-field">
               Counted cash (GH₵)
-              <input className="u-input" type="number" step="0.01" value={counted} onChange={(e) => setCounted(e.target.value)} />
+              <input
+                className="u-input"
+                required
+                type="number"
+                min="0"
+                step="0.01"
+                value={closed ? Number(closedShift?.actualCash || 0).toFixed(2) : counted}
+                onChange={(e) => setCounted(e.target.value)}
+                readOnly={closed}
+              />
             </label>
-            <label className="u-field full">
+            <label className="u-field">
               Cash variance
               <input
                 className="u-input"
                 value={`${variance >= 0 ? '+' : ''}GH₵ ${variance.toFixed(2)} ${variance === 0 ? '(Balanced)' : variance > 0 ? '(Over)' : '(Short)'}`}
                 readOnly
+              />
+            </label>
+            <label className="u-field full">
+              Shift notes (optional)
+              <textarea
+                className="u-textarea"
+                rows={3}
+                maxLength={240}
+                value={closed ? closedShift?.notes || '' : notes}
+                onChange={(e) => setNotes(e.target.value)}
+                readOnly={closed}
+                placeholder="Handover notes, till float details, or variance explanation"
               />
             </label>
           </div>
@@ -441,29 +555,49 @@ function ShiftClosePage() {
         <aside className="u-panel">
           <div className="u-panel-head">
             <div>
-              <h2>Shift totals</h2>
-              <p>Current register summary</p>
+              <h2>{closed ? 'Z-report totals' : 'Shift totals'}</h2>
+              <p>{closed ? `Report ${closedShift?.reportNumber || ''}` : 'Current period summary'}</p>
             </div>
+            {closed && <span className="u-badge green">CLOSED</span>}
           </div>
-          <div className="u-kv-row"><span>Completed sales</span><b>{completed.length}</b></div>
+          <div className="u-kv-row"><span>Completed sales</span><b>{completedCount}</b></div>
           <div className="u-kv-row"><span>Gross sales</span><b>GH₵ {gross.toFixed(2)}</b></div>
-          <div className="u-kv-row"><span>Cash</span><b>GH₵ {totalBy('Cash').toFixed(2)}</b></div>
-          <div className="u-kv-row"><span>Mobile Money</span><b>GH₵ {totalBy('Mobile Money').toFixed(2)}</b></div>
-          <div className="u-kv-row"><span>Card</span><b>GH₵ {totalBy('Card').toFixed(2)}</b></div>
-          <div className="u-kv-row"><span>Bank transfer</span><b>GH₵ {totalBy('Bank Transfer').toFixed(2)}</b></div>
+          <div className="u-kv-row"><span>Cash</span><b>GH₵ {methodTotal('Cash').toFixed(2)}</b></div>
+          <div className="u-kv-row"><span>Mobile Money</span><b>GH₵ {methodTotal('Mobile Money').toFixed(2)}</b></div>
+          <div className="u-kv-row"><span>Card</span><b>GH₵ {methodTotal('Card').toFixed(2)}</b></div>
+          <div className="u-kv-row"><span>Bank transfer</span><b>GH₵ {methodTotal('Bank Transfer').toFixed(2)}</b></div>
+          <div className="u-kv-row total"><span>{closed ? 'Recorded cash' : 'Expected in drawer'}</span><strong>GH₵ {(closed ? closedShift?.actualCash || 0 : expectedCash).toFixed(2)}</strong></div>
         </aside>
-      </div>
 
-      {closed ? (
-        <div className="u-alert success">
-          <CheckCircle2 size={18} /> Shift closed successfully. Z-report ZR-{shift?.id.slice(0, 8) || 'PENDING'} is ready to print.
-        </div>
-      ) : (
-        <div>
-          <button type="button" className="u-btn u-btn-primary" onClick={() => setClosed(true)}>
-            <Banknote size={16} /> Close register and print Z-report
-          </button>
-        </div>
+        {!closed && (
+          <div className="u-panel" style={{ gridColumn: '1 / -1' }}>
+            <button type="submit" className="u-btn u-btn-primary" disabled={closing}>
+              <Banknote size={16} /> {closing ? 'Closing shift…' : 'Close register and generate Z-report'}
+            </button>
+          </div>
+        )}
+      </form>
+
+      {closed && closedShift && (
+        <section className="u-panel" style={{ marginTop: 18 }}>
+          <div className="u-alert success" style={{ marginBottom: 14 }}>
+            <CheckCircle2 size={18} /> Shift closed successfully. Z-report {closedShift.reportNumber} was saved to Neon and the audit trail.
+          </div>
+          <div className="u-panel-head">
+            <div>
+              <h2>Z-report {closedShift.reportNumber}</h2>
+              <p>{state.store.name} · Cashier {closedShift.cashier} · Closed {closedShift.closedAt ? new Date(closedShift.closedAt).toLocaleString('en-GH') : ''}</p>
+            </div>
+            <button type="button" className="u-btn u-btn-soft" onClick={() => window.print()}>
+              <Printer size={15} /> Print Z-report
+            </button>
+          </div>
+          <div className="u-kv-row"><span>Opening cash</span><b>GH₵ {closedShift.openingCash.toFixed(2)}</b></div>
+          <div className="u-kv-row"><span>Expected cash</span><b>GH₵ {closedShift.expectedCash.toFixed(2)}</b></div>
+          <div className="u-kv-row"><span>Counted cash</span><b>GH₵ {closedShift.actualCash.toFixed(2)}</b></div>
+          <div className="u-kv-row total"><span>Cash variance</span><strong>GH₵ {closedShift.difference.toFixed(2)}</strong></div>
+          {closedShift.notes && <div className="u-kv-row"><span>Notes</span><b>{closedShift.notes}</b></div>}
+        </section>
       )}
     </div>
   )

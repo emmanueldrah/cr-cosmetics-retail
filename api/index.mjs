@@ -5,10 +5,14 @@ import { neon } from '@neondatabase/serverless'
 const scrypt = promisify(scryptCallback)
 const SESSION_TTL_SECONDS = 60 * 60 * 12
 const MAX_BODY_BYTES = 4_000_000
-const PROTECTED_PROFILE_KEYS = new Set(['id', 'organizationId', 'email', 'name', 'role', 'pin', 'password', 'passwordHash'])
+const PROTECTED_PROFILE_KEYS = new Set(['id', 'organizationId', 'email', 'name', 'role', 'pin', 'pinEnabled', 'isActive', 'password', 'passwordHash'])
+const AVATAR_DATA_URL = /^data:image\/(?:jpeg|png|webp|gif|avif);base64,[A-Za-z0-9+/]+=*$/
+const AVATAR_MAX_LENGTH = 900_000
 const ADMIN_ROLES = new Set(['Owner', 'Super Admin', 'Administrator'])
+const MANAGER_ROLES = new Set(['Owner', 'Super Admin', 'Administrator', 'Manager'])
 const ROLES = new Set(['Owner', 'Super Admin', 'Administrator', 'Manager', 'Cashier', 'Beauty Consultant', 'Inventory Staff', 'Accountant'])
 const WRITE_ROLES = new Set(ROLES)
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 let sqlClient
 let schemaReady
 
@@ -48,12 +52,22 @@ async function migrate(sql) {
     )`,
     sql`ALTER TABLE retail_users ADD COLUMN IF NOT EXISTS organization_id UUID REFERENCES retail_organizations(id)`,
     sql`ALTER TABLE retail_users ADD COLUMN IF NOT EXISTS profile JSONB NOT NULL DEFAULT '{}'::jsonb`,
+    sql`ALTER TABLE retail_users ADD COLUMN IF NOT EXISTS pin_hash TEXT`,
+    sql`ALTER TABLE retail_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true`,
     sql`CREATE TABLE IF NOT EXISTS retail_sessions (
       token_hash TEXT PRIMARY KEY,
       user_id UUID NOT NULL REFERENCES retail_users(id) ON DELETE CASCADE,
       expires_at TIMESTAMPTZ NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`,
+    sql`CREATE TABLE IF NOT EXISTS retail_password_reset_tokens (
+      token_hash TEXT PRIMARY KEY,
+      user_id UUID NOT NULL REFERENCES retail_users(id) ON DELETE CASCADE,
+      expires_at TIMESTAMPTZ NOT NULL,
+      used_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`,
+    sql`CREATE INDEX IF NOT EXISTS retail_password_reset_user_idx ON retail_password_reset_tokens (user_id, expires_at)`,
     sql`CREATE TABLE IF NOT EXISTS retail_state (
       singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
       revision BIGINT NOT NULL DEFAULT 0,
@@ -116,6 +130,12 @@ async function migrate(sql) {
       UNIQUE (organization_id, receipt_number)
     )`,
     sql`CREATE INDEX IF NOT EXISTS retail_sales_feed_idx ON retail_sales (organization_id, created_at DESC)`,
+    sql`ALTER TABLE retail_sales ADD COLUMN IF NOT EXISTS refund_amount NUMERIC(12,2)`,
+    sql`ALTER TABLE retail_sales ADD COLUMN IF NOT EXISTS refund_reason TEXT`,
+    sql`ALTER TABLE retail_sales ADD COLUMN IF NOT EXISTS refund_method TEXT`,
+    sql`ALTER TABLE retail_sales ADD COLUMN IF NOT EXISTS restocked BOOLEAN`,
+    sql`ALTER TABLE retail_sales ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ`,
+    sql`ALTER TABLE retail_sales ADD COLUMN IF NOT EXISTS refunded_by UUID REFERENCES retail_users(id)`,
     sql`CREATE TABLE IF NOT EXISTS retail_sale_items (
       sale_id UUID NOT NULL REFERENCES retail_sales(id) ON DELETE CASCADE,
       variant_id TEXT NOT NULL,
@@ -170,6 +190,65 @@ async function migrate(sql) {
       JOIN retail_variants v ON v.organization_id = p_organization_id AND v.variant_id = r.variant_id;
       RETURN QUERY SELECT p_sale_id, p_receipt_number, created, calculated_subtotal, sale_total;
     END $$`,
+    sql`CREATE OR REPLACE FUNCTION retail_refund_sale(
+      p_organization_id UUID, p_sale_id UUID, p_actor_id UUID,
+      p_items JSONB, p_restock BOOLEAN, p_reason TEXT, p_method TEXT
+    ) RETURNS TABLE (sale_id UUID, receipt_number TEXT, refund_amount NUMERIC)
+    LANGUAGE plpgsql AS $$
+    DECLARE
+      v_sale RECORD; v_item RECORD; v_purchased RECORD; v_variant_id TEXT;
+      v_total_qty INTEGER := 0; v_purchased_qty INTEGER := 0; v_refund NUMERIC := 0; v_after INTEGER;
+    BEGIN
+      SELECT * INTO v_sale FROM retail_sales WHERE id = p_sale_id AND organization_id = p_organization_id FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'Sale not found.'; END IF;
+      IF v_sale.status <> 'Completed' THEN RAISE EXCEPTION 'This sale has already been refunded.'; END IF;
+      IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+        SELECT COALESCE(sum(quantity), 0)::INTEGER INTO v_purchased_qty FROM retail_sale_items WHERE retail_sale_items.sale_id = p_sale_id;
+        v_refund := v_sale.total;
+        IF COALESCE(p_restock, false) THEN
+          FOR v_purchased IN SELECT variant_id, quantity FROM retail_sale_items WHERE retail_sale_items.sale_id = p_sale_id ORDER BY variant_id LOOP
+            UPDATE retail_inventory SET stock_quantity = stock_quantity + v_purchased.quantity, updated_at = now()
+            WHERE organization_id = p_organization_id AND variant_id = v_purchased.variant_id
+            RETURNING stock_quantity INTO v_after;
+            IF NOT FOUND THEN RAISE EXCEPTION 'Inventory record missing for a returned item.'; END IF;
+            INSERT INTO retail_inventory_movements (id, organization_id, variant_id, change_quantity, before_quantity, after_quantity, movement_type, reference, actor_id)
+            VALUES (gen_random_uuid(), p_organization_id, v_purchased.variant_id, v_purchased.quantity, v_after - v_purchased.quantity, v_after, 'Return', v_sale.receipt_number, p_actor_id);
+          END LOOP;
+        END IF;
+      ELSE
+        FOR v_item IN
+          SELECT x->>'variantId' AS variant_id, sum((x->>'quantity')::INTEGER)::INTEGER AS quantity
+          FROM jsonb_array_elements(p_items) x GROUP BY 1 ORDER BY 1
+        LOOP
+          IF v_item.variant_id IS NULL OR v_item.quantity IS NULL OR v_item.quantity <= 0 THEN RAISE EXCEPTION 'Invalid return quantity.'; END IF;
+          SELECT quantity, unit_price INTO v_purchased FROM retail_sale_items WHERE retail_sale_items.sale_id = p_sale_id AND retail_sale_items.variant_id = v_item.variant_id;
+          IF NOT FOUND THEN RAISE EXCEPTION 'A returned item is not part of this sale.'; END IF;
+          IF v_item.quantity > v_purchased.quantity THEN RAISE EXCEPTION 'Return quantity exceeds the quantity sold.'; END IF;
+          v_total_qty := v_total_qty + v_item.quantity;
+          v_refund := v_refund + v_purchased.unit_price * v_item.quantity;
+        END LOOP;
+        SELECT COALESCE(sum(quantity), 0)::INTEGER INTO v_purchased_qty FROM retail_sale_items WHERE retail_sale_items.sale_id = p_sale_id;
+        IF v_total_qty >= v_purchased_qty THEN v_refund := v_sale.total; END IF;
+        IF v_refund > v_sale.total THEN v_refund := v_sale.total; END IF;
+        IF COALESCE(p_restock, false) THEN
+          FOR v_item IN
+            SELECT x->>'variantId' AS variant_id, sum((x->>'quantity')::INTEGER)::INTEGER AS quantity
+            FROM jsonb_array_elements(p_items) x GROUP BY 1 ORDER BY 1
+          LOOP
+            UPDATE retail_inventory SET stock_quantity = stock_quantity + v_item.quantity, updated_at = now()
+            WHERE organization_id = p_organization_id AND variant_id = v_item.variant_id
+            RETURNING stock_quantity INTO v_after;
+            IF NOT FOUND THEN RAISE EXCEPTION 'Inventory record missing for a returned item.'; END IF;
+            INSERT INTO retail_inventory_movements (id, organization_id, variant_id, change_quantity, before_quantity, after_quantity, movement_type, reference, actor_id)
+            VALUES (gen_random_uuid(), p_organization_id, v_item.variant_id, v_item.quantity, v_after - v_item.quantity, v_after, 'Return', v_sale.receipt_number, p_actor_id);
+          END LOOP;
+        END IF;
+      END IF;
+      UPDATE retail_sales SET status = 'Refunded', refund_amount = v_refund, refund_reason = nullif(p_reason, ''),
+        refund_method = nullif(p_method, ''), restocked = COALESCE(p_restock, false), refunded_at = now(), refunded_by = p_actor_id
+      WHERE id = p_sale_id;
+      RETURN QUERY SELECT v_sale.id, v_sale.receipt_number, v_refund;
+    END $$`,
     sql`DELETE FROM retail_sessions WHERE expires_at <= now()`,
     sql`DELETE FROM retail_rate_limits WHERE window_started_at <= now() - interval '1 day'`,
   ])
@@ -180,7 +259,13 @@ let ready
 function ensureSchema(sql) {
   if (!schemaReady) {
     schemaReady = (async () => {
-      const rows = await sql`SELECT to_regclass('public.retail_workspace_state') IS NOT NULL AS ready`
+      const rows = await sql`SELECT
+        to_regclass('public.retail_workspace_state') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'retail_users' AND column_name = 'pin_hash')
+        AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'retail_users' AND column_name = 'is_active')
+        AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'retail_sales' AND column_name = 'refund_amount')
+        AND to_regprocedure('public.retail_refund_sale(uuid,uuid,uuid,jsonb,boolean,text,text)') IS NOT NULL
+        AND COALESCE(pg_get_functiondef(to_regprocedure('public.retail_refund_sale(uuid,uuid,uuid,jsonb,boolean,text,text)')), '') LIKE '%retail_sale_items.sale_id = p_sale_id%' AS ready`
       if (!rows[0]?.ready) await migrate(sql)
     })().catch((error) => {
       schemaReady = undefined
@@ -278,7 +363,16 @@ async function readJson(request) {
 function publicUser(row) {
   const raw = row.profile
   const profile = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : typeof raw === 'string' ? JSON.parse(raw) : {}
-  return { ...profile, id: row.id, organizationId: row.organization_id, email: row.email, name: row.name, role: row.role }
+  return {
+    ...profile,
+    id: row.id,
+    organizationId: row.organization_id,
+    email: row.email,
+    name: row.name,
+    role: row.role,
+    pinEnabled: Boolean(row.pin_hash),
+    isActive: row.is_active !== false,
+  }
 }
 
 function validEmail(value) {
@@ -287,6 +381,49 @@ function validEmail(value) {
 
 function canAdministerUsers(user) {
   return ADMIN_ROLES.has(user.role)
+}
+
+function roundMoney(value) {
+  return Math.round((Number(value) || 0) * 100) / 100
+}
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
+}
+
+function receiptEmailFrom() {
+  return String(process.env.RECEIPT_FROM_EMAIL || process.env.EMAIL_FROM || '').trim()
+}
+
+function receiptEmailConfigured() {
+  return Boolean(String(process.env.RESEND_API_KEY || '').trim() && receiptEmailFrom())
+}
+
+async function createSession(sql, userId) {
+  const token = randomBytes(32).toString('base64url')
+  const expires = new Date(Date.now() + SESSION_TTL_SECONDS * 1000)
+  await sql`INSERT INTO retail_sessions (token_hash, user_id, expires_at) VALUES (${tokenHash(token)}, ${userId}, ${expires.toISOString()})`
+  return { token, expires }
+}
+
+/**
+ * Applies a payload mutation to the organization workspace snapshot using an
+ * optimistic revision check so concurrent terminal writes are never lost.
+ */
+async function mutateWorkspace(sql, organizationId, userId, mutator, attempts = 5) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const rows = await sql`SELECT revision, payload FROM retail_workspace_state WHERE organization_id = ${organizationId}`
+    const row = rows[0]
+    if (!row) throw Object.assign(new Error('The workspace has not been initialised yet. Ask an administrator to sign in first.'), { status: 409 })
+    const payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : structuredClone(row.payload)
+    const result = (await mutator(payload)) || {}
+    const updated = await sql`UPDATE retail_workspace_state
+      SET revision = revision + 1, payload = ${JSON.stringify(payload)}::jsonb, updated_at = now(), updated_by = ${userId}
+      WHERE organization_id = ${organizationId} AND revision = ${Number(row.revision)}
+      RETURNING revision`
+    if (updated[0]) return { ...result, revision: Number(updated[0].revision), payload }
+  }
+  throw Object.assign(new Error('This record changed elsewhere. Refresh and try again.'), { status: 409 })
 }
 
 async function ensureBootstrapUser(sql) {
@@ -329,9 +466,9 @@ async function ensureOrganizations(sql) {
 async function currentUser(request, sql) {
   const token = parseCookies(request).cr_session
   if (!token) return null
-  const rows = await sql`SELECT u.id, u.organization_id, u.email, u.name, u.role, u.profile
+  const rows = await sql`SELECT u.id, u.organization_id, u.email, u.name, u.role, u.profile, u.pin_hash, u.is_active
     FROM retail_sessions s JOIN retail_users u ON u.id = s.user_id
-    WHERE s.token_hash = ${tokenHash(token)} AND s.expires_at > now()`
+    WHERE s.token_hash = ${tokenHash(token)} AND s.expires_at > now() AND u.is_active = true`
   return rows[0] || null
 }
 
@@ -392,13 +529,99 @@ async function handle(request, response) {
     if (!email || !password) return send(response, 400, { error: 'Email and password are required.' })
     await enforceRateLimit(sql, { scope: 'login-ip', key: clientIp(request), limit: 10, windowSeconds: 15 * 60 })
     await enforceRateLimit(sql, { scope: 'login-email', key: email, limit: 5, windowSeconds: 15 * 60 })
-    const rows = await sql`SELECT id, organization_id, email, name, role, profile, password_hash FROM retail_users WHERE email = ${email}`
+    const rows = await sql`SELECT id, organization_id, email, name, role, profile, password_hash, pin_hash, is_active FROM retail_users WHERE email = ${email}`
     const user = rows[0]
     if (!user || !(await passwordMatches(password, user.password_hash))) return send(response, 401, { error: 'Invalid email or password.' })
-    const token = randomBytes(32).toString('base64url')
-    const expires = new Date(Date.now() + SESSION_TTL_SECONDS * 1000)
-    await sql`INSERT INTO retail_sessions (token_hash, user_id, expires_at) VALUES (${tokenHash(token)}, ${user.id}, ${expires.toISOString()})`
-    return send(response, 200, { user: publicUser(user) }, { 'set-cookie': sessionCookie(token, expires) })
+    if (user.is_active === false) return send(response, 401, { error: 'This account has been deactivated. Contact your store administrator.' })
+    const session = await createSession(sql, user.id)
+    return send(response, 200, { user: publicUser(user) }, { 'set-cookie': sessionCookie(session.token, session.expires) })
+  }
+
+  if (request.method === 'POST' && path === '/auth/pin-login') {
+    const body = await readJson(request)
+    const pin = String(body?.pin || '').trim()
+    const email = String(body?.email || '').trim().toLowerCase()
+    if (!/^\d{6}$/.test(pin)) return send(response, 400, { error: 'Enter your six-digit PIN.' })
+    await enforceRateLimit(sql, { scope: 'pin-login-ip', key: clientIp(request), limit: 12, windowSeconds: 15 * 60 })
+    if (email) await enforceRateLimit(sql, { scope: 'pin-login-email', key: email, limit: 6, windowSeconds: 15 * 60 })
+    const rows = email
+      ? await sql`SELECT id, organization_id, email, name, role, profile, pin_hash, is_active FROM retail_users WHERE email = ${email} AND is_active = true`
+      : await sql`SELECT id, organization_id, email, name, role, profile, pin_hash, is_active FROM retail_users WHERE pin_hash IS NOT NULL AND is_active = true ORDER BY created_at ASC LIMIT 200`
+    let user = null
+    if (email) {
+      const row = rows[0]
+      if (row?.pin_hash && (await passwordMatches(pin, row.pin_hash))) user = row
+    } else {
+      const matched = []
+      for (const row of rows) {
+        if (row.pin_hash && (await passwordMatches(pin, row.pin_hash))) matched.push(row)
+      }
+      if (matched.length > 1) return send(response, 409, { error: 'This PIN matches more than one account. Sign in with your email and PIN instead.' })
+      user = matched[0] || null
+    }
+    if (!user) return send(response, 401, { error: 'Incorrect PIN.' })
+    const session = await createSession(sql, user.id)
+    return send(response, 200, { user: publicUser(user) }, { 'set-cookie': sessionCookie(session.token, session.expires) })
+  }
+
+  if (request.method === 'POST' && path === '/auth/forgot-password') {
+    const body = await readJson(request)
+    const email = String(body?.email || '').trim().toLowerCase()
+    await enforceRateLimit(sql, { scope: 'forgot-password-ip', key: clientIp(request), limit: 5, windowSeconds: 15 * 60 })
+    if (email) await enforceRateLimit(sql, { scope: 'forgot-password-email', key: email, limit: 3, windowSeconds: 15 * 60 })
+
+    if (email && receiptEmailConfigured()) {
+      const rows = await sql`SELECT id, name, is_active FROM retail_users WHERE email = ${email} LIMIT 1`
+      const account = rows[0]
+      if (account && account.is_active !== false) {
+        const token = randomBytes(32).toBase64Url()
+        const expires = new Date(Date.now() + 30 * 60 * 1000)
+        await sql.transaction([
+          sql`DELETE FROM retail_password_reset_tokens WHERE user_id = ${account.id} OR expires_at <= now()`,
+          sql`INSERT INTO retail_password_reset_tokens (token_hash, user_id, expires_at) VALUES (${tokenHash(token)}, ${account.id}, ${expires.toISOString()})`,
+        ])
+        const host = String(request.headers['x-forwarded-host'] || request.headers.host || 'cr-retail.vercel.app').split(',')[0].trim()
+        const proto = String(request.headers['x-forwarded-proto'] || 'https').split(',')[0].trim()
+        const resetUrl = `${proto}://${host}/reset-password?token=${encodeURIComponent(token)}`
+        await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${String(process.env.RESEND_API_KEY || '').trim()}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            from: receiptEmailFrom(),
+            to: [email],
+            subject: 'Reset your CR Cosmetics password',
+            html: `<div style="font-family:Arial,sans-serif"><h2>Password reset</h2><p>Reset the password for ${escapeHtml(account.name || 'your CR Cosmetics account')}.</p><p><a href="${resetUrl}">Reset password</a></p><p>This link expires in 30 minutes.</p></div>`,
+          }),
+        }).then(async (response) => {
+          if (!response.ok) throw Object.assign(new Error('The reset email could not be sent.'), { status: 502 })
+        }).catch((error) => {
+          throw Object.assign(error instanceof Error ? error : new Error('The reset email could not be sent.'), { status: 502 })
+        })
+      }
+    }
+    return send(response, 200, { ok: true, message: 'If that account exists and can receive email, a password reset link has been sent.' })
+  }
+
+  if (request.method === 'POST' && path === '/auth/reset-password') {
+    const body = await readJson(request)
+    const token = String(body?.token || '').trim()
+    const password = String(body?.password || '')
+    if (!token) return send(response, 400, { error: 'This password reset link is invalid.' })
+    if (password.length < 14) return send(response, 400, { error: 'Passwords must contain at least 14 characters.' })
+    await enforceRateLimit(sql, { scope: 'reset-password-ip', key: clientIp(request), limit: 8, windowSeconds: 15 * 60 })
+    const rows = await sql`SELECT rt.user_id, rt.expires_at, rt.used_at FROM retail_password_reset_tokens rt WHERE rt.token_hash = ${tokenHash(token)} LIMIT 1`
+    const reset = rows[0]
+    if (!reset || reset.used_at || new Date(reset.expires_at).getTime() <= Date.now()) {
+      return send(response, 400, { error: 'This password reset link is invalid or has expired.' })
+    }
+    const hash = await passwordHash(password)
+    await sql.transaction([
+      sql`UPDATE retail_users SET password_hash = ${hash}, updated_at = now() WHERE id = ${reset.user_id}`,
+      sql`UPDATE retail_password_reset_tokens SET used_at = now() WHERE token_hash = ${tokenHash(token)} AND used_at IS NULL`,
+      sql`DELETE FROM retail_sessions WHERE user_id = ${reset.user_id}`,
+      sql`DELETE FROM retail_password_reset_tokens WHERE user_id = ${reset.user_id} AND token_hash <> ${tokenHash(token)}`,
+    ])
+    return send(response, 200, { ok: true })
   }
 
   if (request.method === 'POST' && path === '/auth/logout') {
@@ -451,7 +674,7 @@ async function handle(request, response) {
       const [updated] = await sql`UPDATE retail_users
         SET name = ${name}, email = ${email}, profile = ${JSON.stringify(nextProfile)}::jsonb, updated_at = now()
         WHERE id = ${user.id}
-        RETURNING id, organization_id, email, name, role, profile`
+        RETURNING id, organization_id, email, name, role, profile, pin_hash, is_active`
       return send(response, 200, { user: publicUser(updated) })
     } catch (error) {
       if (error?.code === '23505') return send(response, 409, { error: 'Another account already uses that email address.' })
@@ -479,6 +702,164 @@ async function handle(request, response) {
     return send(response, 200, { ok: true })
   }
 
+  if (request.method === 'POST' && path === '/profile/pin') {
+    await enforceRateLimit(sql, { scope: 'pin-change', key: user.id, limit: 12, windowSeconds: 15 * 60 })
+    const body = await readJson(request)
+    const currentPassword = String(body?.currentPassword || '')
+    const pin = String(body?.pin || '').trim()
+    if (!/^\d{6}$/.test(pin)) return send(response, 400, { error: 'Enter a six-digit PIN using numbers only.' })
+    if (/^(\d)\1{5}$/.test(pin) || '0123456789'.includes(pin) || '9876543210'.includes(pin)) {
+      return send(response, 400, { error: 'Choose a less predictable six-digit PIN.' })
+    }
+    const [row] = await sql`SELECT password_hash FROM retail_users WHERE id = ${user.id}`
+    if (!row || !(await passwordMatches(currentPassword, row.password_hash))) {
+      return send(response, 400, { error: 'Current password is incorrect.' })
+    }
+    const peers = await sql`SELECT id, pin_hash FROM retail_users WHERE organization_id = ${user.organization_id} AND pin_hash IS NOT NULL AND id <> ${user.id}`
+    for (const peer of peers) {
+      if (peer.pin_hash && (await passwordMatches(pin, peer.pin_hash))) {
+        return send(response, 409, { error: 'That PIN is already used by another team member. Choose a different PIN.' })
+      }
+    }
+    const hash = await passwordHash(pin)
+    const [updated] = await sql`UPDATE retail_users SET pin_hash = ${hash}, updated_at = now() WHERE id = ${user.id}
+      RETURNING id, organization_id, email, name, role, profile, pin_hash, is_active`
+    return send(response, 200, { user: publicUser(updated) })
+  }
+
+  if (request.method === 'DELETE' && path === '/profile/pin') {
+    await enforceRateLimit(sql, { scope: 'pin-change', key: user.id, limit: 12, windowSeconds: 15 * 60 })
+    const body = await readJson(request)
+    const currentPassword = String(body?.currentPassword || '')
+    const [row] = await sql`SELECT password_hash FROM retail_users WHERE id = ${user.id}`
+    if (!row || !(await passwordMatches(currentPassword, row.password_hash))) {
+      return send(response, 400, { error: 'Current password is incorrect.' })
+    }
+    const [updated] = await sql`UPDATE retail_users SET pin_hash = NULL, updated_at = now() WHERE id = ${user.id}
+      RETURNING id, organization_id, email, name, role, profile, pin_hash, is_active`
+    return send(response, 200, { user: publicUser(updated) })
+  }
+
+  if (request.method === 'POST' && path === '/profile/avatar') {
+    await enforceRateLimit(sql, { scope: 'avatar-change', key: user.id, limit: 30, windowSeconds: 15 * 60 })
+    const body = await readJson(request)
+    const dataUrl = String(body?.dataUrl || '')
+    if (!AVATAR_DATA_URL.test(dataUrl)) return send(response, 400, { error: 'Choose a valid image file in JPG, PNG, WebP, GIF, or AVIF format.' })
+    if (dataUrl.length > AVATAR_MAX_LENGTH) return send(response, 400, { error: 'That profile photo is too large. Choose a smaller image.' })
+    const existing = user.profile && typeof user.profile === 'object' && !Array.isArray(user.profile) ? user.profile : {}
+    const nextProfile = { ...Object.fromEntries(Object.entries(existing).filter(([key]) => !PROTECTED_PROFILE_KEYS.has(key))), avatar: dataUrl }
+    const [updated] = await sql`UPDATE retail_users SET profile = ${JSON.stringify(nextProfile)}::jsonb, updated_at = now() WHERE id = ${user.id}
+      RETURNING id, organization_id, email, name, role, profile, pin_hash, is_active`
+    return send(response, 200, { user: publicUser(updated) })
+  }
+
+  if (request.method === 'DELETE' && path === '/profile/avatar') {
+    await enforceRateLimit(sql, { scope: 'avatar-change', key: user.id, limit: 30, windowSeconds: 15 * 60 })
+    const existing = user.profile && typeof user.profile === 'object' && !Array.isArray(user.profile) ? user.profile : {}
+    const nextProfile = Object.fromEntries(Object.entries(existing).filter(([key]) => !PROTECTED_PROFILE_KEYS.has(key) && key !== 'avatar'))
+    const [updated] = await sql`UPDATE retail_users SET profile = ${JSON.stringify(nextProfile)}::jsonb, updated_at = now() WHERE id = ${user.id}
+      RETURNING id, organization_id, email, name, role, profile, pin_hash, is_active`
+    return send(response, 200, { user: publicUser(updated) })
+  }
+
+  if (request.method === 'GET' && path === '/capabilities') {
+    return send(response, 200, { emailReceipts: receiptEmailConfigured(), emailReceiptsFrom: receiptEmailConfigured() ? receiptEmailFrom() : undefined })
+  }
+
+  if (request.method === 'POST' && path === '/receipts/email') {
+    if (!receiptEmailConfigured()) {
+      return send(response, 503, { error: 'Email receipts are not configured yet. Add RESEND_API_KEY and RECEIPT_FROM_EMAIL to the server environment.', code: 'EMAIL_NOT_CONFIGURED' })
+    }
+    await enforceRateLimit(sql, { scope: 'receipt-email', key: user.id, limit: 25, windowSeconds: 60 * 60 })
+    const body = await readJson(request)
+    const email = String(body?.email || '').trim().toLowerCase()
+    const saleId = String(body?.saleId || '').trim()
+    const receiptNumber = String(body?.receiptNumber || '').trim()
+    if (!validEmail(email)) return send(response, 400, { error: 'Enter a valid customer email address.' })
+    if (!saleId && !receiptNumber) return send(response, 400, { error: 'Choose a receipt to email.' })
+    const [sale] = await sql`SELECT s.id, s.receipt_number, s.cashier_name, s.customer_name, s.subtotal, s.discount, s.tax, s.total,
+        s.payment_method, s.payment_amount, s.payment_reference, s.status, s.created_at,
+        (SELECT COALESCE(json_agg(json_build_object('name', i.product_name, 'variant', i.variant_name, 'quantity', i.quantity, 'unitPrice', i.unit_price, 'lineTotal', i.line_total) ORDER BY i.product_name), '[]'::json)
+         FROM retail_sale_items i WHERE i.sale_id = s.id) AS items
+      FROM retail_sales s
+      WHERE s.organization_id = ${user.organization_id}
+        AND ((${saleId} <> '' AND s.id::text = ${saleId}) OR (${receiptNumber} <> '' AND s.receipt_number = ${receiptNumber}))
+      LIMIT 1`
+    if (!sale) return send(response, 404, { error: 'That sale receipt could not be found.' })
+    const [stateRow] = await sql`SELECT payload->'store' AS store FROM retail_workspace_state WHERE organization_id = ${user.organization_id}`
+    const rawStore = stateRow?.store
+    const store = rawStore && typeof rawStore === 'object' ? rawStore : {}
+    const storeName = String(store.name || 'CR Cosmetics and Essentials')
+    const currency = String(store.currency || 'GHS') === 'GHS' ? 'GH₵' : String(store.currency || '')
+    const items = Array.isArray(sale.items) ? sale.items : []
+    const itemRows = items.map((item) => `<tr>
+        <td style="padding:8px 0;border-bottom:1px solid #eee;">${escapeHtml(item.name)}<br><span style="color:#777;font-size:12px;">${escapeHtml(item.variant)}</span></td>
+        <td style="padding:8px 0;border-bottom:1px solid #eee;text-align:center;">${Number(item.quantity)}</td>
+        <td style="padding:8px 0;border-bottom:1px solid #eee;text-align:right;">${currency} ${Number(item.unitPrice).toFixed(2)}</td>
+        <td style="padding:8px 0;border-bottom:1px solid #eee;text-align:right;">${currency} ${Number(item.lineTotal).toFixed(2)}</td>
+      </tr>`).join('')
+    const subject = `Receipt ${sale.receipt_number} from ${storeName}`
+    const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f6f1f8;font-family:Arial,Helvetica,sans-serif;color:#2e2738;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:16px;padding:28px;">
+        <h1 style="margin:0 0 4px;font-size:20px;">${escapeHtml(storeName)}</h1>
+        <p style="margin:0 0 16px;color:#6b6178;font-size:13px;">Receipt ${escapeHtml(sale.receipt_number)} · ${escapeHtml(new Date(sale.created_at).toLocaleString('en-GH'))}</p>
+        <p style="margin:0 0 18px;font-size:13px;">Thank you for shopping with us${sale.customer_name ? `, ${escapeHtml(sale.customer_name)}` : ''}.</p>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead><tr><th align="left" style="padding:0 0 6px;border-bottom:2px solid #62485e;">Item</th><th align="center" style="padding:0 0 6px;border-bottom:2px solid #62485e;">Qty</th><th align="right" style="padding:0 0 6px;border-bottom:2px solid #62485e;">Price</th><th align="right" style="padding:0 0 6px;border-bottom:2px solid #62485e;">Total</th></tr></thead>
+          <tbody>${itemRows}</tbody>
+        </table>
+        <table style="width:100%;margin-top:12px;font-size:13px;">
+          <tr><td>Subtotal</td><td align="right">${currency} ${Number(sale.subtotal).toFixed(2)}</td></tr>
+          ${Number(sale.discount) ? `<tr><td>Discount</td><td align="right">-${currency} ${Number(sale.discount).toFixed(2)}</td></tr>` : ''}
+          ${Number(sale.tax) ? `<tr><td>Tax</td><td align="right">${currency} ${Number(sale.tax).toFixed(2)}</td></tr>` : ''}
+          <tr><td style="padding-top:8px;font-weight:bold;font-size:15px;">Total</td><td align="right" style="padding-top:8px;font-weight:bold;font-size:15px;">${currency} ${Number(sale.total).toFixed(2)}</td></tr>
+          <tr><td>Payment</td><td align="right">${escapeHtml(sale.payment_method)}${sale.payment_reference ? ` · ${escapeHtml(sale.payment_reference)}` : ''}</td></tr>
+        </table>
+        <p style="margin:18px 0 0;color:#6b6178;font-size:12px;">${escapeHtml(store.address || '')}${store.phone ? ` · ${escapeHtml(store.phone)}` : ''}${store.email ? ` · ${escapeHtml(store.email)}` : ''}</p>
+        ${store.receiptFooter ? `<p style="margin:8px 0 0;color:#6b6178;font-size:12px;">${escapeHtml(store.receiptFooter)}</p>` : ''}
+      </div></body></html>`
+    const text = [
+      storeName,
+      `Receipt ${sale.receipt_number}`,
+      new Date(sale.created_at).toLocaleString('en-GH'),
+      '',
+      ...items.map((item) => `${Number(item.quantity)} x ${item.name} (${item.variant}) — ${currency} ${Number(item.lineTotal).toFixed(2)}`),
+      '',
+      `Subtotal: ${currency} ${Number(sale.subtotal).toFixed(2)}`,
+      ...(Number(sale.discount) ? [`Discount: -${currency} ${Number(sale.discount).toFixed(2)}`] : []),
+      ...(Number(sale.tax) ? [`Tax: ${currency} ${Number(sale.tax).toFixed(2)}`] : []),
+      `Total: ${currency} ${Number(sale.total).toFixed(2)}`,
+      `Payment: ${sale.payment_method}${sale.payment_reference ? ` (${sale.payment_reference})` : ''}`,
+      '',
+      [store.address, store.phone, store.email].filter(Boolean).join(' · '),
+      store.receiptFooter || '',
+    ].join('\n')
+    let providerResponse
+    try {
+      providerResponse = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${String(process.env.RESEND_API_KEY || '').trim()}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          from: receiptEmailFrom(),
+          to: [email],
+          subject,
+          html,
+          text,
+          ...(process.env.RECEIPT_REPLY_TO_EMAIL?.trim() ? { reply_to: process.env.RECEIPT_REPLY_TO_EMAIL.trim() } : {}),
+        }),
+        signal: AbortSignal.timeout(12000),
+      })
+    } catch {
+      return send(response, 502, { error: 'The email provider could not be reached. Please try again.' })
+    }
+    if (!providerResponse.ok) {
+      console.error('Receipt email provider error', providerResponse.status)
+      return send(response, 502, { error: 'The email provider could not send the receipt. Please try again.' })
+    }
+    const delivery = await providerResponse.json().catch(() => ({}))
+    return send(response, 200, { ok: true, id: delivery?.id || null })
+  }
+
   if (request.method === 'GET' && path === '/catalog') {
     const limit = Math.min(250, Math.max(1, Number(url.searchParams.get('limit')) || 100))
     const cursor = url.searchParams.get('cursor') || ''
@@ -495,6 +876,7 @@ async function handle(request, response) {
     const rows = await sql`
       SELECT s.id, s.receipt_number, s.cashier_name, s.customer_name, s.subtotal, s.discount, s.tax, s.total,
              s.payment_method, s.payment_amount, s.payment_reference, s.status, s.created_at,
+             s.refund_amount, s.refund_reason, s.refund_method, s.refunded_at,
              COALESCE((
                SELECT json_agg(json_build_object(
                  'productId', i.product_id,
@@ -536,6 +918,12 @@ async function handle(request, response) {
         status: row.status,
         syncStatus: 'Synced',
         createdAt: row.created_at,
+        ...(row.refund_amount !== null && row.refund_amount !== undefined ? {
+          refundAmount: Number(row.refund_amount),
+          refundReason: row.refund_reason || undefined,
+          refundMethod: row.refund_method || undefined,
+          refundedAt: row.refunded_at || undefined,
+        } : {}),
       })),
       nextCursor: rows.length === limit ? rows.at(-1).created_at : null,
     })
@@ -592,9 +980,336 @@ async function handle(request, response) {
     })
   }
 
+  if (request.method === 'POST' && path === '/sales/refund') {
+    if (!MANAGER_ROLES.has(user.role)) {
+      return send(response, 403, { error: 'A manager or administrator must process refunds.' })
+    }
+    await enforceRateLimit(sql, { scope: 'sale-refund', key: user.id, limit: 60, windowSeconds: 60 })
+    const body = await readJson(request)
+    const saleIdInput = String(body?.saleId || '').trim()
+    const receiptInput = String(body?.receiptNumber || '').trim()
+    if (!saleIdInput && !receiptInput) return send(response, 400, { error: 'Choose the sale to refund.' })
+    const restock = body?.restock !== false
+    const reason = String(body?.reason || '').trim().slice(0, 200)
+    const refundMethod = ['Original payment', 'Cash', 'Store credit'].includes(String(body?.refundMethod || '')) ? String(body.refundMethod) : 'Original payment'
+    let requestedItems = []
+    if (Array.isArray(body?.items) && body.items.length) {
+      const quantities = new Map()
+      for (const raw of body.items) {
+        const variantId = String(raw?.variantId || '').trim()
+        const qty = Math.floor(Number(raw?.quantity))
+        if (!variantId || !Number.isFinite(qty) || qty <= 0) return send(response, 400, { error: 'Return quantities must be positive whole numbers.' })
+        quantities.set(variantId, (quantities.get(variantId) || 0) + qty)
+      }
+      requestedItems = Array.from(quantities, ([variantId, quantity]) => ({ variantId, quantity }))
+    }
+
+    const [dbSale] = await sql`SELECT s.id, s.receipt_number, s.cashier_name, s.customer_name, s.subtotal, s.discount, s.tax, s.total,
+        s.payment_method, s.status, s.created_at,
+        (SELECT COALESCE(json_agg(json_build_object(
+          'variantId', i.variant_id, 'productId', i.product_id, 'name', i.product_name, 'brand', i.brand,
+          'variant', i.variant_name, 'price', i.unit_price, 'quantity', i.quantity, 'lineTotal', i.line_total
+        ) ORDER BY i.product_id, i.variant_id), '[]'::json)
+         FROM retail_sale_items i WHERE i.sale_id = s.id) AS items
+      FROM retail_sales s
+      WHERE s.organization_id = ${user.organization_id}
+        AND ((${saleIdInput} <> '' AND s.id::text = ${saleIdInput}) OR (${receiptInput} <> '' AND s.receipt_number = ${receiptInput}))
+      LIMIT 1`
+
+    if (dbSale) {
+      const items = (Array.isArray(dbSale.items) ? dbSale.items : typeof dbSale.items === 'string' ? JSON.parse(dbSale.items) : [])
+      const returned = requestedItems.length ? requestedItems : items.map((item) => ({ variantId: item.variantId, quantity: Number(item.quantity) }))
+      let result
+      try {
+        ;[result] = await sql`SELECT * FROM retail_refund_sale(${user.organization_id}, ${dbSale.id}::uuid, ${user.id}, ${JSON.stringify(requestedItems)}::jsonb, ${restock}, ${reason}, ${refundMethod})`
+      } catch (error) {
+        const message = String(error?.message || '')
+        if (/Sale not found/.test(message)) return send(response, 404, { error: 'That sale receipt could not be found.' })
+        if (/already been refunded|Invalid return quantity|not part of this sale|exceeds the quantity sold|Inventory record missing/.test(message)) {
+          return send(response, 409, { error: message })
+        }
+        throw error
+      }
+      const variantIds = returned.map((item) => item.variantId)
+      const stockRows = variantIds.length
+        ? await sql`SELECT variant_id, stock_quantity FROM retail_inventory WHERE organization_id = ${user.organization_id} AND variant_id = ANY(${variantIds}::text[])`
+        : []
+      const stockMap = new Map(stockRows.map((row) => [row.variant_id, Number(row.stock_quantity)]))
+      const now = new Date().toISOString()
+      const refundAmount = roundMoney(result.refund_amount)
+      const unitsReturned = returned.reduce((sum, item) => sum + item.quantity, 0)
+      let revision
+      try {
+        const mutation = await mutateWorkspace(sql, user.organization_id, user.id, (payload) => {
+          const movements = Array.isArray(payload.inventoryMovements) ? payload.inventoryMovements : []
+          const newMovements = restock ? returned.map((item, index) => {
+            let productName = ''
+            let variantName = ''
+            for (const product of Array.isArray(payload.products) ? payload.products : []) {
+              const variant = Array.isArray(product.variants) ? product.variants.find((entry) => entry.id === item.variantId) : null
+              if (variant) { productName = product.name; variantName = variant.name; break }
+            }
+            const after = stockMap.get(item.variantId)
+            return {
+              id: `mov-ret-${Date.now()}-${index}-${item.variantId}`,
+              createdAt: now,
+              product: productName,
+              variant: variantName,
+              type: 'Return',
+              before: typeof after === 'number' ? after - item.quantity : 0,
+              changed: item.quantity,
+              after: typeof after === 'number' ? after : item.quantity,
+              user: user.name,
+              reference: dbSale.receipt_number,
+            }
+          }) : []
+          payload.sales = (Array.isArray(payload.sales) ? payload.sales : []).map((sale) => (
+            sale && (sale.id === dbSale.id || sale.receiptNumber === dbSale.receipt_number)
+              ? { ...sale, status: 'Refunded', refundAmount, refundReason: reason, refundMethod, refundedAt: now }
+              : sale
+          ))
+          payload.products = (Array.isArray(payload.products) ? payload.products : []).map((product) => ({
+            ...product,
+            variants: (Array.isArray(product.variants) ? product.variants : []).map((variant) => (
+              stockMap.has(variant.id) ? { ...variant, stock: stockMap.get(variant.id) } : variant
+            )),
+          }))
+          payload.inventoryMovements = [...newMovements, ...movements].slice(0, 5000)
+          payload.auditLogs = [{
+            id: randomUUID(),
+            createdAt: now,
+            actor: user.name,
+            action: `Refund issued (${unitsReturned} unit${unitsReturned === 1 ? '' : 's'} · ${reason || 'Refund'})`,
+            module: 'Sales',
+            entity: dbSale.receipt_number,
+            device: 'Store terminal',
+          }, ...(Array.isArray(payload.auditLogs) ? payload.auditLogs : [])].slice(0, 500)
+          return {}
+        })
+        revision = mutation.revision
+      } catch (error) {
+        if (error?.status !== 409) throw error
+      }
+      return send(response, 200, {
+        saleId: dbSale.id,
+        receiptNumber: dbSale.receipt_number,
+        refundAmount,
+        unitsReturned,
+        status: 'Refunded',
+        stock: Array.from(stockMap, ([variantId, stock]) => ({ variantId, stock })),
+        ...(revision !== undefined ? { revision } : {}),
+      })
+    }
+
+    // Historical live-export sales can exist only inside the workspace snapshot.
+    const [stateRows] = await sql`SELECT payload FROM retail_workspace_state WHERE organization_id = ${user.organization_id}`
+    if (!stateRows[0]) return send(response, 404, { error: 'That sale receipt could not be found.' })
+    const snapshot = typeof stateRows[0].payload === 'string' ? JSON.parse(stateRows[0].payload) : stateRows[0].payload
+    const wsSale = (Array.isArray(snapshot.sales) ? snapshot.sales : []).find((entry) => (
+      entry && ((saleIdInput && entry.id === saleIdInput) || (receiptInput && entry.receiptNumber === receiptInput))
+    ))
+    console.error('[refund-debug]', JSON.stringify({ saleIdInput, receiptInput, hasState: Boolean(stateRows[0]), keys: Object.keys(snapshot || {}), salesType: Array.isArray(snapshot?.sales), salesCount: snapshot?.sales?.length }))
+    if (!wsSale) return send(response, 404, { error: 'That sale receipt could not be found.' })
+    if (wsSale.status !== 'Completed') return send(response, 409, { error: 'This sale has already been refunded.' })
+    const wsItems = Array.isArray(wsSale.items) ? wsSale.items : []
+    const purchasedById = new Map(wsItems.map((item) => [item.variantId, item]))
+    const returnMap = new Map()
+    if (!requestedItems.length) {
+      for (const item of wsItems) returnMap.set(item.variantId, Number(item.quantity))
+    } else {
+      for (const item of requestedItems) {
+        const purchased = purchasedById.get(item.variantId)
+        if (!purchased) return send(response, 409, { error: 'A returned item is not part of this sale.' })
+        if (item.quantity > Number(purchased.quantity)) return send(response, 409, { error: 'Return quantity exceeds the quantity sold.' })
+        returnMap.set(item.variantId, item.quantity)
+      }
+    }
+    const unitsReturned = Array.from(returnMap.values()).reduce((sum, quantity) => sum + quantity, 0)
+    const purchasedUnits = wsItems.reduce((sum, item) => sum + Number(item.quantity), 0)
+    let refundAmount = Array.from(returnMap).reduce((sum, [variantId, quantity]) => sum + Number(purchasedById.get(variantId)?.price || 0) * quantity, 0)
+    if (unitsReturned >= purchasedUnits) refundAmount = Number(wsSale.total)
+    refundAmount = roundMoney(Math.min(refundAmount, Number(wsSale.total) || 0))
+    const now = new Date().toISOString()
+    const stockMap = new Map()
+    let stockUpdated = false
+    if (restock && returnMap.size) {
+      const updates = await sql.transaction(Array.from(returnMap, ([variantId, quantity]) => (
+        sql`UPDATE retail_inventory SET stock_quantity = stock_quantity + ${quantity}, updated_at = now()
+          WHERE organization_id = ${user.organization_id} AND variant_id = ${variantId}
+          RETURNING variant_id, stock_quantity`
+      )))
+      const movementQueries = []
+      for (const rows of updates) {
+        const row = rows[0]
+        if (!row) continue
+        const after = Number(row.stock_quantity)
+        const quantity = returnMap.get(row.variant_id)
+        stockMap.set(row.variant_id, after)
+        movementQueries.push(sql`INSERT INTO retail_inventory_movements (id, organization_id, variant_id, change_quantity, before_quantity, after_quantity, movement_type, reference, actor_id)
+          VALUES (${randomUUID()}, ${user.organization_id}, ${row.variant_id}, ${quantity}, ${after - quantity}, ${after}, 'Return', ${wsSale.receiptNumber}, ${user.id})`)
+      }
+      if (movementQueries.length) await sql.transaction(movementQueries)
+      stockUpdated = stockMap.size > 0
+    }
+    let revision
+    try {
+      const mutation = await mutateWorkspace(sql, user.organization_id, user.id, (payload) => {
+        const target = (Array.isArray(payload.sales) ? payload.sales : []).find((entry) => entry && (entry.id === wsSale.id || entry.receiptNumber === wsSale.receiptNumber))
+        if (!target || target.status !== 'Completed') throw Object.assign(new Error('This sale has already been refunded.'), { status: 409 })
+        const movements = Array.isArray(payload.inventoryMovements) ? payload.inventoryMovements : []
+        const newMovements = restock ? Array.from(returnMap, ([variantId, quantity], index) => {
+          let productName = ''
+          let variantName = ''
+          for (const product of Array.isArray(payload.products) ? payload.products : []) {
+            const variant = Array.isArray(product.variants) ? product.variants.find((entry) => entry.id === variantId) : null
+            if (variant) { productName = product.name; variantName = variant.name; break }
+          }
+          const after = stockMap.get(variantId)
+          return {
+            id: `mov-ret-${Date.now()}-${index}-${variantId}`,
+            createdAt: now,
+            product: productName,
+            variant: variantName,
+            type: 'Return',
+            before: typeof after === 'number' ? after - quantity : 0,
+            changed: quantity,
+            after: typeof after === 'number' ? after : quantity,
+            user: user.name,
+            reference: wsSale.receiptNumber,
+          }
+        }) : []
+        target.status = 'Refunded'
+        target.refundAmount = refundAmount
+        target.refundReason = reason
+        target.refundMethod = refundMethod
+        target.refundedAt = now
+        payload.products = (Array.isArray(payload.products) ? payload.products : []).map((product) => ({
+          ...product,
+          variants: (Array.isArray(product.variants) ? product.variants : []).map((variant) => (
+            stockMap.has(variant.id) ? { ...variant, stock: stockMap.get(variant.id) } : variant
+          )),
+        }))
+        payload.inventoryMovements = [...newMovements, ...movements].slice(0, 5000)
+        payload.auditLogs = [{
+          id: randomUUID(),
+          createdAt: now,
+          actor: user.name,
+          action: `Refund issued (${unitsReturned} unit${unitsReturned === 1 ? '' : 's'} · ${reason || 'Refund'})`,
+          module: 'Sales',
+          entity: wsSale.receiptNumber,
+          device: 'Store terminal',
+        }, ...(Array.isArray(payload.auditLogs) ? payload.auditLogs : [])].slice(0, 500)
+        return {}
+      })
+      revision = mutation.revision
+    } catch (error) {
+      if (stockUpdated) {
+        await sql.transaction(Array.from(returnMap, ([variantId, quantity]) => (
+          sql`UPDATE retail_inventory SET stock_quantity = GREATEST(0, stock_quantity - ${quantity}), updated_at = now()
+            WHERE organization_id = ${user.organization_id} AND variant_id = ${variantId}`
+        )))
+      }
+      throw error
+    }
+    return send(response, 200, {
+      saleId: wsSale.id,
+      receiptNumber: wsSale.receiptNumber,
+      refundAmount,
+      unitsReturned,
+      status: 'Refunded',
+      stock: Array.from(stockMap, ([variantId, stock]) => ({ variantId, stock })),
+      revision,
+    })
+  }
+
+  if (request.method === 'POST' && path === '/shifts/close') {
+    if (!MANAGER_ROLES.has(user.role)) {
+      return send(response, 403, { error: 'A manager or administrator must close the register shift.' })
+    }
+    await enforceRateLimit(sql, { scope: 'shift-close', key: user.id, limit: 30, windowSeconds: 60 * 60 })
+    const body = await readJson(request)
+    const countedCash = Number(body?.countedCash)
+    if (!Number.isFinite(countedCash) || countedCash < 0) return send(response, 400, { error: 'Enter the physical cash counted in the drawer.' })
+    const notes = String(body?.notes || '').trim()
+    if (notes.length > 240) return send(response, 400, { error: 'Shift notes must be 240 characters or fewer.' })
+    let payloadShift = null
+    let reportNumber = ''
+    const closedAt = new Date().toISOString()
+    const outcome = await mutateWorkspace(sql, user.organization_id, user.id, async (payload) => {
+      const shifts = Array.isArray(payload.shifts) ? payload.shifts : []
+      const openShift = shifts.find((entry) => entry && entry.status === 'OPEN')
+      const now = new Date()
+      let periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
+      const openedAt = openShift?.openedAt ? new Date(openShift.openedAt) : null
+      if (openedAt && !Number.isNaN(openedAt.getTime()) && openedAt.getTime() <= now.getTime()) {
+        periodStart = openedAt
+      } else if (!openShift) {
+        const lastClosed = shifts
+          .filter((entry) => entry && entry.closedAt && entry.status !== 'OPEN')
+          .map((entry) => new Date(entry.closedAt))
+          .filter((date) => !Number.isNaN(date.getTime()) && date.getTime() <= now.getTime())
+          .sort((a, b) => b.getTime() - a.getTime())[0]
+        if (lastClosed && lastClosed.getTime() > periodStart.getTime()) periodStart = lastClosed
+      }
+      const periodSales = await sql`SELECT payment_method, total FROM retail_sales
+        WHERE organization_id = ${user.organization_id} AND status = 'Completed' AND created_at >= ${periodStart.toISOString()}::timestamptz`
+      const byMethod = { Cash: 0, 'Mobile Money': 0, Card: 0, 'Bank Transfer': 0 }
+      for (const sale of periodSales) {
+        if (sale.payment_method in byMethod) byMethod[sale.payment_method] += Number(sale.total)
+      }
+      const grossSales = roundMoney(periodSales.reduce((sum, sale) => sum + Number(sale.total), 0))
+      const openingCash = openShift ? Number(openShift.openingCash) || 0 : 0
+      const expectedCash = roundMoney(openingCash + byMethod.Cash)
+      const actualCash = roundMoney(countedCash)
+      const difference = roundMoney(actualCash - expectedCash)
+      reportNumber = `ZR-${closedAt.slice(2, 10).replace(/-/g, '')}-${randomBytes(2).toString('hex').toUpperCase()}`
+      payloadShift = {
+        id: openShift?.id || randomUUID(),
+        deviceId: openShift?.deviceId || 'store-terminal',
+        cashier: openShift?.cashier || user.name,
+        status: 'CLOSED',
+        openingCash: roundMoney(openingCash),
+        expectedCash,
+        actualCash,
+        difference,
+        openedAt: openShift?.openedAt || periodStart.toISOString(),
+        closedAt,
+        ...(notes ? { notes } : {}),
+        reportNumber,
+        completedSales: periodSales.length,
+        grossSales,
+        cashSales: roundMoney(byMethod.Cash),
+        mobileMoneySales: roundMoney(byMethod['Mobile Money']),
+        cardSales: roundMoney(byMethod.Card),
+        bankTransferSales: roundMoney(byMethod['Bank Transfer']),
+      }
+      payload.shifts = openShift
+        ? shifts.map((entry) => (entry?.id === openShift.id ? payloadShift : entry)).slice(0, 100)
+        : [payloadShift, ...shifts].slice(0, 100)
+      const audit = {
+        id: randomUUID(),
+        createdAt: closedAt,
+        actor: user.name,
+        action: `Shift closed · ${reportNumber}`,
+        module: 'Sales',
+        entity: reportNumber,
+        device: 'Store terminal',
+        detail: `Expected GH₵ ${expectedCash.toFixed(2)}, counted GH₵ ${actualCash.toFixed(2)}, variance GH₵ ${difference.toFixed(2)}`,
+      }
+      payload.auditLogs = [audit, ...(Array.isArray(payload.auditLogs) ? payload.auditLogs : [])].slice(0, 500)
+      return { audit }
+    })
+    return send(response, 200, {
+      shift: payloadShift,
+      reportNumber,
+      auditLog: outcome.audit,
+      revision: outcome.revision,
+    })
+  }
+
   if (request.method === 'GET' && path === '/admin/users') {
     if (!canAdministerUsers(user)) return send(response, 403, { error: 'Administrator access is required.' })
-    const users = await sql`SELECT id, organization_id, email, name, role, profile, created_at, updated_at FROM retail_users WHERE organization_id = ${user.organization_id} ORDER BY name ASC`
+    const users = await sql`SELECT id, organization_id, email, name, role, profile, pin_hash, is_active, created_at, updated_at FROM retail_users WHERE organization_id = ${user.organization_id} ORDER BY name ASC`
     return send(response, 200, { users: users.map((entry) => ({ ...publicUser(entry), createdAt: entry.created_at, updatedAt: entry.updated_at })) })
   }
 
@@ -619,10 +1334,105 @@ async function handle(request, response) {
     return send(response, 201, { user: publicUser(account) })
   }
 
+  const adminUserIdMatch = path.match(/^\/admin\/users\/([^/]+)$/)
+  if (adminUserIdMatch) {
+    const targetId = adminUserIdMatch[1]
+    if (!UUID_PATTERN.test(targetId)) return send(response, 404, { error: 'Staff account not found.' })
+    if (request.method === 'PATCH') {
+      if (!canAdministerUsers(user)) return send(response, 403, { error: 'Administrator access is required.' })
+      await enforceRateLimit(sql, { scope: 'admin-update-user', key: user.id, limit: 120, windowSeconds: 60 * 60 })
+      const [target] = await sql`SELECT id, organization_id, email, name, role, profile, pin_hash, is_active
+        FROM retail_users WHERE id = ${targetId} AND organization_id = ${user.organization_id}`
+      if (!target) return send(response, 404, { error: 'Staff account not found.' })
+      const body = await readJson(request)
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return send(response, 400, { error: 'The account update is invalid.' })
+      let nextName = target.name
+      let nextEmail = target.email
+      let nextRole = target.role
+      let nextActive = target.is_active !== false
+      if ('name' in body) {
+        nextName = String(body.name ?? '').trim()
+        if (nextName.length < 2 || nextName.length > 120) return send(response, 400, { error: 'Enter a full name between 2 and 120 characters.' })
+      }
+      if ('email' in body) {
+        nextEmail = String(body.email ?? '').trim().toLowerCase()
+        if (!validEmail(nextEmail)) return send(response, 400, { error: 'Enter a valid email address.' })
+      }
+      if ('role' in body) {
+        nextRole = String(body.role ?? '')
+        if (!ROLES.has(nextRole)) return send(response, 400, { error: 'The selected role is not valid.' })
+      }
+      if ('isActive' in body) {
+        if (typeof body.isActive !== 'boolean') return send(response, 400, { error: 'Account status must be active or inactive.' })
+        nextActive = body.isActive
+      }
+      if (target.id === user.id && (!nextActive || !ADMIN_ROLES.has(nextRole))) {
+        return send(response, 400, { error: 'You cannot deactivate or remove administrator access from your own account.' })
+      }
+      if (ADMIN_ROLES.has(target.role) && target.is_active !== false && (!nextActive || !ADMIN_ROLES.has(nextRole))) {
+        const [admins] = await sql`SELECT count(*)::int AS count FROM retail_users
+          WHERE organization_id = ${user.organization_id} AND id <> ${target.id} AND is_active = true AND role IN ('Owner', 'Super Admin', 'Administrator')`
+        if (!admins?.count) return send(response, 400, { error: 'At least one active administrator account is required.' })
+      }
+      try {
+        const [updatedRows] = await sql.transaction([
+          sql`UPDATE retail_users SET name = ${nextName}, email = ${nextEmail}, role = ${nextRole}, is_active = ${nextActive}, updated_at = now()
+            WHERE id = ${target.id} AND organization_id = ${user.organization_id}
+            RETURNING id, organization_id, email, name, role, profile, pin_hash, is_active`,
+          sql`DELETE FROM retail_sessions WHERE user_id = ${target.id} AND ${!nextActive}`,
+        ])
+        return send(response, 200, { user: publicUser(updatedRows[0]) })
+      } catch (error) {
+        if (error?.code === '23505') return send(response, 409, { error: 'Another account already uses that email address.' })
+        throw error
+      }
+    }
+    if (request.method === 'DELETE') {
+      if (!canAdministerUsers(user)) return send(response, 403, { error: 'Administrator access is required.' })
+      await enforceRateLimit(sql, { scope: 'admin-delete-user', key: user.id, limit: 60, windowSeconds: 60 * 60 })
+      const [target] = await sql`SELECT id, organization_id, role, is_active FROM retail_users WHERE id = ${targetId} AND organization_id = ${user.organization_id}`
+      if (!target) return send(response, 404, { error: 'Staff account not found.' })
+      if (target.id === user.id) return send(response, 400, { error: 'You cannot delete the account you are signed in with.' })
+      if (ADMIN_ROLES.has(target.role) && target.is_active !== false) {
+        const [admins] = await sql`SELECT count(*)::int AS count FROM retail_users
+          WHERE organization_id = ${user.organization_id} AND id <> ${target.id} AND is_active = true AND role IN ('Owner', 'Super Admin', 'Administrator')`
+        if (!admins?.count) return send(response, 400, { error: 'At least one active administrator account is required.' })
+      }
+      const [refs] = await sql`SELECT
+        EXISTS (SELECT 1 FROM retail_sales WHERE cashier_id = ${target.id})
+        OR EXISTS (SELECT 1 FROM retail_sales WHERE refunded_by = ${target.id})
+        OR EXISTS (SELECT 1 FROM retail_inventory_movements WHERE actor_id = ${target.id}) AS used`
+      if (refs?.used) return send(response, 409, { error: 'This staff member has recorded sales or inventory activity. Deactivate the account instead of deleting it.' })
+      await sql.transaction([
+        sql`UPDATE retail_workspace_state SET updated_by = NULL WHERE updated_by = ${target.id}`,
+        sql`UPDATE retail_state SET updated_by = NULL WHERE updated_by = ${target.id}`,
+        sql`DELETE FROM retail_users WHERE id = ${target.id} AND organization_id = ${user.organization_id}`,
+      ])
+      return send(response, 200, { ok: true })
+    }
+  }
+
   if (request.method === 'GET' && path === '/state') {
-    const rows = await sql`SELECT revision, payload, updated_at FROM retail_workspace_state WHERE organization_id = ${user.organization_id}`
-    const row = rows[0]
-    return send(response, 200, { state: stateForUser(row?.payload, user), revision: Number(row?.revision || 0), updatedAt: row?.updated_at || null, user: publicUser(user) })
+    const [row] = await sql`SELECT revision, payload, updated_at FROM retail_workspace_state WHERE organization_id = ${user.organization_id}`
+    const state = stateForUser(row?.payload, user)
+    if (state) {
+      const staffRows = await sql`SELECT u.id, u.name, u.email, u.role, u.is_active,
+          (SELECT count(*)::int FROM retail_sales s
+            WHERE s.organization_id = u.organization_id AND s.cashier_id = u.id AND s.status = 'Completed') AS sales
+        FROM retail_users u
+        WHERE u.organization_id = ${user.organization_id}
+        ORDER BY u.name ASC`
+      state.staff = staffRows.map((member) => ({
+        id: member.id,
+        name: member.name,
+        email: member.email,
+        role: member.role,
+        store: state.store?.name || 'CR Cosmetics',
+        status: member.is_active === false ? 'Inactive' : 'Active',
+        sales: Number(member.sales) || 0,
+      }))
+    }
+    return send(response, 200, { state, revision: Number(row?.revision || 0), updatedAt: row?.updated_at || null, user: publicUser(user) })
   }
 
   if (request.method === 'PUT' && path === '/state') {

@@ -19,7 +19,21 @@ Every browser starts signed out. There are no deployed default passwords or PINs
 
 Create the initial administrator by setting `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (at least 14 unique characters), and optionally `BOOTSTRAP_ADMIN_NAME` in Vercel before the first deployment. The function creates this account only if the database has no users. Remove `BOOTSTRAP_ADMIN_PASSWORD` after first successful sign-in.
 
-Cashier PIN login remains disabled. Cashier accounts use the secure standard sign-in and complete sales through an atomic server-side stock transaction. Profile details, workspace preferences, and password changes are saved through authenticated server endpoints; profile photo uploads remain disabled until object storage is configured.
+Staff sign in with their email and password at `/login`, or set a six-digit POS PIN from **Profile → Security** and use the keypad at `/cashier-login`. PINs are scrypt-hashed server-side, must be unique within the store, and can be removed at any time with the current password.
+
+Cashier accounts are restricted to the POS area. Product prices and stock are validated atomically on the server, so checkout requires a connection. Profile details, compressed profile photos, workspace preferences, password changes, and shift/refund operations are persisted through authenticated server endpoints in Neon. Managers and administrators can close the register shift to generate a saved Z-report; managers, administrators, and owners can process full or partial refunds with optional restocking.
+
+Staff accounts are managed from **Staff**. Administrators can create, edit, deactivate, and delete accounts; staff with recorded sales or stock movements must be deactivated instead of deleted, and at least one active administrator is always required.
+
+### Optional email receipts
+
+The **Email receipt** button on a completed POS sale sends an HTML/text receipt through [Resend](https://resend.com). Configure these server-only environment variables in Vercel (Production, Preview, and Development) and redeploy:
+
+- `RESEND_API_KEY`: Resend API key.
+- `RECEIPT_FROM_EMAIL`: verified sender address (for example `receipts@your-domain.com`).
+- `RECEIPT_REPLY_TO_EMAIL`: optional reply-to address.
+
+Until `RESEND_API_KEY` and `RECEIPT_FROM_EMAIL` are configured, the receipt modal shows a clear setup notice instead of attempting a failed send. Never expose these values with a `VITE_` prefix.
 
 ## Main routes
 
@@ -42,8 +56,11 @@ Set these Vercel environment variables for **Production**, **Preview**, and **De
 - `BOOTSTRAP_ADMIN_PASSWORD`: unique 14+ character initial password; remove after bootstrap.
 - `BOOTSTRAP_ADMIN_NAME`: optional initial administrator display name.
 - `BOOTSTRAP_ORGANIZATION_NAME`: optional initial organization name.
+- `RESEND_API_KEY`: optional Resend API key for emailed receipts.
+- `RECEIPT_FROM_EMAIL`: optional verified sender for emailed receipts.
+- `RECEIPT_REPLY_TO_EMAIL`: optional reply-to address for emailed receipts.
 
-Never prefix server secrets with `VITE_`; that would expose them to the browser. The API exposes normalized catalog and sales endpoints with atomic stock deduction, cursor pagination, tenant isolation, and cross-instance Neon rate limits, alongside the authenticated workspace API.
+Never prefix server secrets with `VITE_`; that would expose them to the browser. The API exposes normalized catalog and sales endpoints with atomic stock deduction, refunds, shift closing, cursor pagination, tenant isolation, and cross-instance Neon rate limits, alongside the authenticated workspace, profile, avatar, PIN, receipt email, and staff account APIs. Sessions use an HTTP-only, Secure, SameSite=Strict cookie, and PINs/passwords are stored only as scrypt hashes.
 
 ## Barcode labels and printing
 

@@ -21,6 +21,7 @@ import {
 import { loadState, saveCart, holdCart, completeSaleRemote } from '../services/storage'
 import type { CartLine, Product } from '../types/domain'
 import ProductThumb from '../components/ProductThumb'
+import { canAccessPath } from '../access'
 
 const POS_LIMIT = 48
 
@@ -37,6 +38,9 @@ export default function POSPage() {
   const [emailOpen, setEmailOpen] = useState(false)
   const [emailAddress, setEmailAddress] = useState('')
   const [emailSent, setEmailSent] = useState(false)
+  const [emailSending, setEmailSending] = useState(false)
+  const [emailError, setEmailError] = useState('')
+  const [emailConfigured, setEmailConfigured] = useState<boolean | null>(null)
   const [payment, setPayment] = useState(false)
   const [method, setMethod] = useState<'Cash' | 'Mobile Money' | 'Card' | 'Bank Transfer'>('Cash')
   const [received, setReceived] = useState('')
@@ -45,6 +49,9 @@ export default function POSPage() {
   const [reference, setReference] = useState('')
   const [offline, setOffline] = useState(!navigator.onLine)
   const [submittingSale, setSubmittingSale] = useState(false)
+  const canViewReturns = canAccessPath(state.user?.role, '/pos/returns')
+  const canViewInventory = canAccessPath(state.user?.role, '/app/inventory')
+  const canViewReceipts = canAccessPath(state.user?.role, '/pos/sales')
 
   useEffect(() => {
     barcodeRef.current?.focus()
@@ -175,6 +182,46 @@ export default function POSPage() {
     }
   }
 
+  const openEmailModal = () => {
+    setEmailError('')
+    setEmailSent(false)
+    setEmailOpen(true)
+    if (emailConfigured === null) {
+      void fetch('/api/capabilities', { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) })
+        .then(async (response) => {
+          if (!response.ok) throw new Error('Capability check failed.')
+          return response.json() as Promise<{ emailReceipts?: boolean }>
+        })
+        .then((payload) => setEmailConfigured(Boolean(payload.emailReceipts)))
+        .catch(() => setEmailConfigured(false))
+    }
+  }
+
+  const sendEmailReceipt = async () => {
+    const sale = loadState().sales[0]
+    if (!sale) {
+      setEmailError('The completed sale could not be found. Refresh and try again.')
+      return
+    }
+    setEmailSending(true)
+    setEmailError('')
+    try {
+      const response = await fetch('/api/receipts/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ saleId: sale.id, receiptNumber: sale.receiptNumber, email: emailAddress.trim() }),
+        signal: AbortSignal.timeout(15000),
+      })
+      const payload = await response.json().catch(() => null) as { error?: string } | null
+      if (!response.ok) throw new Error(payload?.error || 'The receipt email could not be sent.')
+      setEmailSent(true)
+    } catch (reason) {
+      setEmailError(reason instanceof Error ? reason.message : 'The receipt email could not be sent.')
+    } finally {
+      setEmailSending(false)
+    }
+  }
+
   if (complete) {
     const latest = loadState().sales[0]
     return (
@@ -211,7 +258,7 @@ export default function POSPage() {
           </div>
           <div className="u-modal-actions" style={{ justifyContent: 'center', flexWrap: 'wrap' }}>
             <button type="button" className="u-btn u-btn-soft" onClick={() => window.print()}>Print receipt</button>
-            <button type="button" className="u-btn u-btn-soft" onClick={() => setEmailOpen(true)}>Email receipt</button>
+            <button type="button" className="u-btn u-btn-soft" onClick={openEmailModal}>Email receipt</button>
             <button
               type="button"
               className="u-btn u-btn-primary"
@@ -221,6 +268,8 @@ export default function POSPage() {
                 setReference('')
                 setEmailOpen(false)
                 setEmailSent(false)
+                setEmailError('')
+                setEmailSending(false)
                 setEmailAddress('')
                 setState(loadState())
               }}
@@ -242,22 +291,25 @@ export default function POSPage() {
               </div>
               {emailSent ? (
                 <div className="u-alert success"><CheckCircle2 size={17} /> Receipt sent to {emailAddress}</div>
+              ) : emailConfigured === false ? (
+                <div className="u-alert warn" role="status">Email delivery is not configured for this deployment. Add RESEND_API_KEY and RECEIPT_FROM_EMAIL to the server environment to enable receipt emails.</div>
               ) : (
                 <label className="u-field">
                   Customer email address
-                  <input className="u-input" type="email" value={emailAddress} onChange={(e) => setEmailAddress(e.target.value)} placeholder="customer@email.com" />
+                  <input className="u-input" type="email" value={emailAddress} onChange={(e) => { setEmailAddress(e.target.value); setEmailError('') }} placeholder="customer@email.com" />
                 </label>
               )}
+              {emailError && <div className="u-alert warn" role="alert">{emailError}</div>}
               <div className="u-modal-actions">
                 <button type="button" className="u-btn u-btn-soft" onClick={() => setEmailOpen(false)}>Close</button>
-                {!emailSent && (
+                {!emailSent && emailConfigured !== false && (
                   <button
                     type="button"
                     className="u-btn u-btn-primary"
-                    disabled={!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailAddress)}
-                    onClick={() => setEmailSent(true)}
+                    disabled={emailConfigured !== true || emailSending || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailAddress.trim())}
+                    onClick={() => void sendEmailReceipt()}
                   >
-                    Send receipt
+                    {emailSending ? 'Sending…' : emailConfigured === null ? 'Checking email…' : 'Send receipt'}
                   </button>
                 )}
               </div>
@@ -278,21 +330,21 @@ export default function POSPage() {
               <button type="button" className="u-subtab" onClick={() => navigate('/pos/held-sales')}>
                 <Pause size={13} /> Held ({state.heldSales.length})
               </button>
-              <button type="button" className="u-subtab" onClick={() => navigate('/pos/returns')}>
+              {canViewReturns && <button type="button" className="u-subtab" onClick={() => navigate('/pos/returns')}>
                 <RotateCcw size={13} /> Returns
-              </button>
+              </button>}
             </div>
 
             <div className="u-toolbar-actions">
               <span className="pos-sale-badge">
                 Sale <strong>New receipt</strong>
               </span>
-              <button type="button" className="u-btn u-btn-soft u-btn-sm" onClick={() => setReceiptLookupOpen(true)}>
+              {canViewReceipts && <button type="button" className="u-btn u-btn-soft u-btn-sm" onClick={() => setReceiptLookupOpen(true)}>
                 <Search size={14} /> Find receipt
-              </button>
-              <button type="button" className="u-btn u-btn-soft u-btn-sm" onClick={() => navigate('/app/inventory')}>
+              </button>}
+              {canViewInventory && <button type="button" className="u-btn u-btn-soft u-btn-sm" onClick={() => navigate('/app/inventory')}>
                 Stock <ArrowUpRight size={13} />
-              </button>
+              </button>}
             </div>
           </div>
 

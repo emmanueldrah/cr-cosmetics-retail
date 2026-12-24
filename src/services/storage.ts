@@ -36,6 +36,7 @@ let cachedState: AppState | undefined
 let backendStatus: 'unknown' | 'available' | 'unavailable' = 'unknown'
 let onlineListenerAttached = false
 let saleInProgress = false
+let forceRemoteSync = false
 
 async function loadSeedState(): Promise<AppState> {
   if (!seedState) {
@@ -125,6 +126,7 @@ async function flushRemoteWrite() {
     remoteWritePending = false
     return
   }
+  if (loadState().store?.autoSync === false && !forceRemoteSync) return
   remoteWritePending = false
   remoteWriteInFlight = true
   const writeVersion = localChangeVersion
@@ -154,6 +156,7 @@ async function flushRemoteWrite() {
     if (Number.isSafeInteger(revision)) localRevision = revision
     if (localChangeVersion === writeVersion) localDirty = false
     succeeded = true
+    forceRemoteSync = false
   } catch {
     remoteWritePending = true
   } finally {
@@ -162,10 +165,25 @@ async function flushRemoteWrite() {
   }
 }
 
-function queueRemoteWrite() {
+function queueRemoteWrite(force = false) {
   if (backendStatus !== 'available' || !localDirty) return
   remoteWritePending = true
+  if (force) forceRemoteSync = true
+  if (loadState().store?.autoSync === false && !forceRemoteSync) return
   scheduleRemoteWrite()
+}
+
+/** Forces a pending workspace write to flush even when automatic sync is off. */
+export async function syncRemoteNow(): Promise<void> {
+  if (backendStatus !== 'available' || !localDirty) return
+  forceRemoteSync = true
+  remoteWritePending = true
+  if (remoteWriteTimer) {
+    clearTimeout(remoteWriteTimer)
+    remoteWriteTimer = undefined
+  }
+  await flushRemoteWrite()
+  forceRemoteSync = false
 }
 
 async function hydrateLocalState() {
@@ -205,8 +223,8 @@ async function hydrateReadModels(state: AppState): Promise<AppState> {
       const remoteItems = Array.isArray(sale.items) ? sale.items : []
       const localItems = Array.isArray(local?.items) ? local.items : []
       return {
-        ...sale,
         ...(local || {}),
+        ...sale,
         items: remoteItems.length ? remoteItems : localItems,
       } as Sale
     })
@@ -282,7 +300,20 @@ export function initializeStorage(force = false): Promise<void> {
         localDirty = false
       } else {
         const seeded = await loadSeedState()
-        writeLocalState({ ...seeded, user: remote.user || null })
+        const signedIn = remote.user || null
+        writeLocalState({
+          ...seeded,
+          user: signedIn,
+          staff: signedIn ? [{
+            id: signedIn.id,
+            name: signedIn.name,
+            role: signedIn.role,
+            email: signedIn.email || '',
+            store: seeded.store.name || 'CR Cosmetics',
+            status: 'Active',
+            sales: 0,
+          }] : [],
+        })
         localDirty = true
         queueRemoteWrite()
       }
@@ -301,27 +332,63 @@ export async function refreshStorage() {
   return loadState()
 }
 
+export type StaffAccountSummary = {
+  id: string
+  name: string
+  email: string
+  role: string
+  isActive?: boolean
+  pinEnabled?: boolean
+}
+
 export async function createStaffAccount(input: { name: string; email: string; role: string; password: string }) {
   const response = await fetch('/api/admin/users', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(input),
   })
-  const payload = await response.json().catch(() => null) as { error?: string; user?: { id: string; name: string; email: string; role: string } } | null
+  const payload = await response.json().catch(() => null) as { error?: string; user?: StaffAccountSummary } | null
   if (!response.ok || !payload?.user) throw new Error(payload?.error || 'Could not create the staff account.')
   return payload.user
 }
 
-export function saveState(state: AppState) {
+export async function listStaffAccounts(): Promise<StaffAccountSummary[]> {
+  const response = await fetch('/api/admin/users', { headers: { accept: 'application/json' } })
+  const payload = await response.json().catch(() => null) as { error?: string; users?: StaffAccountSummary[] } | null
+  if (!response.ok || !payload?.users) throw new Error(payload?.error || 'Could not load staff accounts.')
+  return payload.users
+}
+
+export async function updateStaffAccount(
+  id: string,
+  patch: { name?: string; email?: string; role?: string; isActive?: boolean },
+): Promise<StaffAccountSummary> {
+  const response = await fetch(`/api/admin/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  const payload = await response.json().catch(() => null) as { error?: string; user?: StaffAccountSummary } | null
+  if (!response.ok || !payload?.user) throw new Error(payload?.error || 'Could not update the staff account.')
+  return payload.user
+}
+
+export async function deleteStaffAccount(id: string): Promise<void> {
+  const response = await fetch(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const payload = await response.json().catch(() => null) as { error?: string } | null
+  if (!response.ok) throw new Error(payload?.error || 'Could not delete the staff account.')
+}
+
+export function saveState(state: AppState, forceSync = false) {
   localChangeVersion += 1
   localDirty = true
   writeLocalState(state)
-  queueRemoteWrite()
+  queueRemoteWrite(forceSync)
 }
 
-export function updateState(updater: (state: AppState) => AppState) {
+export function updateState(updater: (state: AppState) => AppState, forceSync = false) {
   const next = updater(loadState())
-  saveState(next)
+  saveState(next, forceSync)
   return next
 }
 
@@ -584,19 +651,111 @@ export async function saveCurrentUserProfile(patch: ProfilePatch, actionLabel = 
   return payload.user
 }
 
-/**
- * Avatar uploads are intentionally unavailable until object storage is
- * configured. Keeping images out of state prevents database bloat.
- */
-export async function uploadProfileAvatar(userId: string, dataUrl: string): Promise<string> {
-  void userId
-  void dataUrl
-  throw new Error('Profile photo uploads require configured object storage.')
+/** Sets a six-digit POS PIN after verifying the account's current password. */
+export async function saveProfilePin(currentPassword: string, pin: string): Promise<User> {
+  const response = await fetch('/api/profile/pin', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ currentPassword, pin }),
+    signal: AbortSignal.timeout(10000),
+  })
+  const payload = await response.json().catch(() => null) as { error?: string; user?: User } | null
+  if (!response.ok || !payload?.user) throw new Error(payload?.error || 'The POS PIN could not be saved.')
+  const nextUser: User = { ...payload.user, pinEnabled: true }
+  updateCurrentUserProfile(nextUser, 'POS access PIN updated')
+  return nextUser
 }
 
-export async function removeProfileAvatar(userId: string): Promise<void> {
-  void userId
-  updateCurrentUserProfile({ avatar: undefined }, 'Profile photo removed')
+export async function removeProfilePin(currentPassword: string): Promise<User> {
+  const response = await fetch('/api/profile/pin', {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ currentPassword }),
+    signal: AbortSignal.timeout(10000),
+  })
+  const payload = await response.json().catch(() => null) as { error?: string; user?: User } | null
+  if (!response.ok || !payload?.user) throw new Error(payload?.error || 'The POS PIN could not be removed.')
+  const nextUser: User = { ...payload.user, pinEnabled: false }
+  updateCurrentUserProfile(nextUser, 'POS access PIN removed')
+  return nextUser
+}
+
+/** Uploads a compressed profile photo to Neon and updates the signed-in account. */
+export async function uploadProfileAvatar(_userId: string, dataUrl: string): Promise<string> {
+  const response = await fetch('/api/profile/avatar', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ dataUrl }),
+    signal: AbortSignal.timeout(15000),
+  })
+  const payload = await response.json().catch(() => null) as { error?: string; user?: User } | null
+  if (!response.ok || !payload?.user) throw new Error(payload?.error || 'The profile photo could not be saved.')
+  updateCurrentUserProfile({ ...payload.user, avatar: payload.user.avatar || dataUrl }, 'Profile photo updated')
+  return payload.user.avatar || dataUrl
+}
+
+export async function removeProfileAvatar(_userId: string): Promise<void> {
+  const response = await fetch('/api/profile/avatar', { method: 'DELETE', signal: AbortSignal.timeout(10000) })
+  const payload = await response.json().catch(() => null) as { error?: string; user?: User } | null
+  if (!response.ok || !payload?.user) throw new Error(payload?.error || 'The profile photo could not be removed.')
+  updateCurrentUserProfile({ ...payload.user, avatar: undefined }, 'Profile photo removed')
+}
+
+export type RefundInput = {
+  saleId?: string
+  receiptNumber?: string
+  items?: Array<{ variantId: string; quantity: number }>
+  restock?: boolean
+  reason?: string
+  refundMethod?: string
+}
+
+export async function refundSaleRemote(input: RefundInput): Promise<{ refundAmount: number; unitsReturned: number }> {
+  const response = await fetch('/api/sales/refund', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(15000),
+  })
+  const payload = await response.json().catch(() => null) as {
+    error?: string
+    refundAmount?: number
+    unitsReturned?: number
+    stock?: Array<{ variantId: string; stock: number }>
+    revision?: number
+  } | null
+  if (!response.ok || typeof payload?.refundAmount !== 'number') throw new Error(payload?.error || 'The refund could not be completed.')
+  if (typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)) localRevision = payload.revision
+  await refreshStorage()
+  return { refundAmount: payload.refundAmount, unitsReturned: Number(payload.unitsReturned) || 0 }
+}
+
+export async function closeShiftRemote(input: { countedCash: number; notes?: string }): Promise<{ shift: import('../types/domain').PosShift; reportNumber: string }> {
+  const response = await fetch('/api/shifts/close', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(15000),
+  })
+  const payload = await response.json().catch(() => null) as {
+    error?: string
+    shift?: import('../types/domain').PosShift
+    reportNumber?: string
+    auditLog?: AppState['auditLogs'][number]
+    revision?: number
+  } | null
+  if (!response.ok || !payload?.shift) throw new Error(payload?.error || 'The shift could not be closed.')
+  if (typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)) localRevision = payload.revision
+  const closed = payload.shift
+  updateState((s) => {
+    const exists = s.shifts.some((entry) => entry.id === closed.id)
+    return {
+      ...s,
+      shifts: exists ? s.shifts.map((entry) => (entry.id === closed.id ? closed : entry)) : [closed, ...s.shifts],
+      auditLogs: payload.auditLog ? [payload.auditLog, ...s.auditLogs].slice(0, 500) : s.auditLogs,
+    }
+  })
+  return { shift: closed, reportNumber: payload.reportNumber || closed.reportNumber || '' }
 }
 
 export function syncPendingTransactions(actor?: string): number {

@@ -2,11 +2,13 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Pause, Play, RotateCcw, Sparkles, Trash2, X } from 'lucide-react'
 import { loadState, resumeHeldSale, deleteHeldSale } from '../services/storage'
+import { canAccessPath } from '../access'
 
 export default function HeldSalesPage() {
   const navigate = useNavigate()
   const [state, setState] = useState(loadState)
   const [removeId, setRemoveId] = useState<string | null>(null)
+  const canViewReturns = canAccessPath(state.user?.role, '/pos/returns')
   const refresh = () => setState(loadState())
 
   return (
@@ -17,9 +19,9 @@ export default function HeldSalesPage() {
           <button type="button" className="u-subtab active" onClick={() => navigate('/pos/held-sales')}>
             <Pause size={13} /> Held ({state.heldSales.length})
           </button>
-          <button type="button" className="u-subtab" onClick={() => navigate('/pos/returns')}>
+          {canViewReturns && <button type="button" className="u-subtab" onClick={() => navigate('/pos/returns')}>
             <RotateCcw size={13} /> Returns
-          </button>
+          </button>}
         </div>
       </div>
 
