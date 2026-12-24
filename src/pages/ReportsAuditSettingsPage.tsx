@@ -19,18 +19,6 @@ import {
   Wifi,
   X,
 } from 'lucide-react'
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
 import { loadState, syncPendingTransactions, syncRemoteNow, updateState } from '../services/storage'
 import { exportCsv } from '../utils/exportCsv'
 import ProductThumb from '../components/ProductThumb'
@@ -80,6 +68,12 @@ function ReportsPage() {
     value: methodTotalValue ? Math.round((value / methodTotalValue) * 100) : 0,
     color: methodColors[index % methodColors.length],
   }))
+  const highestDailySales = Math.max(...trend.map((day) => day.value), 1)
+  const paymentGradient = methods.reduce((gradient, method, index) => {
+    const start = methods.slice(0, index).reduce((total, item) => total + item.value, 0)
+    const end = start + method.value
+    return `${gradient}${gradient ? ', ' : ''}${method.color} ${start}% ${end}%`
+  }, '')
 
   const inventoryValue = state.products.reduce(
     (sum, product) => sum + product.variants.reduce((line, variant) => line + variant.stock * variant.retailPrice, 0),
@@ -173,23 +167,15 @@ function ReportsPage() {
             <span className="u-badge lilac">GH₵ {trendTotal.toLocaleString()}</span>
           </div>
           <div className="u-chart-box">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={trend} margin={{ top: 10, right: 8, left: -16, bottom: 0 }}>
-                <CartesianGrid vertical={false} stroke="rgba(120, 108, 92, 0.14)" strokeDasharray="3 4" />
-                <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#625B70', fontWeight: 600 }} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#81798A' }} tickFormatter={(v) => `${v / 1000}k`} />
-                <Tooltip
-                  cursor={{ fill: 'rgba(154, 116, 206, 0.08)' }}
-                  contentStyle={{ borderRadius: 12, border: 'none', boxShadow: '0 6px 18px rgba(70,50,90,0.14)', fontSize: 12 }}
-                  formatter={(v) => [`GH₵ ${Number(v).toLocaleString()}`, 'Sales']}
-                />
-                <Bar dataKey="value" radius={[9, 9, 9, 9]} maxBarSize={48}>
-                  {trend.map((d, i) => (
-                    <Cell key={d.day} fill={barColors[i]} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+            <div className="overview-bars" aria-label="Sales over the last seven days">
+              {trend.map((day, index) => (
+                <div key={day.day} className="overview-bars__item" title={`${day.day}: GH₵ ${day.value.toLocaleString()}`}>
+                  <span className="overview-bars__value">GH₵ {day.value.toLocaleString()}</span>
+                  <i style={{ height: `${Math.max((day.value / highestDailySales) * 100, day.value ? 4 : 1)}%`, background: barColors[index] }} />
+                  <b>{day.day}</b>
+                </div>
+              ))}
+            </div>
           </div>
         </article>
 
@@ -206,21 +192,7 @@ function ReportsPage() {
               <div className="reference-empty" style={{ width: '100%' }}>No completed payments recorded yet.</div>
             ) : (
               <>
-                <div className="category-donut" style={{ height: 195 }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie data={methods} dataKey="value" nameKey="name" innerRadius="58%" outerRadius="92%" paddingAngle={2}>
-                    {methods.map((m) => (
-                      <Cell key={m.name} fill={m.color} stroke="none" />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    contentStyle={{ borderRadius: 12, border: 'none', boxShadow: '0 6px 18px rgba(70,50,90,0.14)', fontSize: 12 }}
-                    formatter={(v) => [`${v}%`, 'Share']}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
+                <div className="category-donut overview-donut" style={{ height: 195, background: `conic-gradient(${paymentGradient || '#eee 0% 100%'})` }} role="img" aria-label="Payment method distribution" />
             <div className="category-legend">
               {methods.map((m) => (
                 <div key={m.name}>

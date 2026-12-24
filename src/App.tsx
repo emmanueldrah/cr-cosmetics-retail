@@ -1,6 +1,6 @@
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import AppShell from './layouts/AppShell'
+const AppShell = lazy(() => import('./layouts/AppShell'))
 const LoginPage = lazy(() => import('./pages/AuthPages').then((module) => ({ default: module.LoginPage })))
 const ForgotPasswordPage = lazy(() => import('./pages/AuthPages').then((module) => ({ default: module.ForgotPasswordPage })))
 const ResetPasswordPage = lazy(() => import('./pages/AuthPages').then((module) => ({ default: module.ResetPasswordPage })))
@@ -16,7 +16,7 @@ const RelationshipPage = lazy(() => import('./pages/RelationshipPage'))
 const ReportsAuditSettingsPage = lazy(() => import('./pages/ReportsAuditSettingsPage'))
 const SalesShiftPage = lazy(() => import('./pages/SalesShiftPage'))
 const ProfilePage = lazy(() => import('./pages/ProfilePage'))
-import ProtectedRoute from './components/ProtectedRoute'
+const ProtectedRoute = lazy(() => import('./components/ProtectedRoute'))
 
 export default function App() {
   return (

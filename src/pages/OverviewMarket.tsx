@@ -14,18 +14,6 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react'
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
 import { loadState } from '../services/storage'
 
 const barPalette = ['#9B7ACB', '#EF9BAB', '#F2A04B', '#FFD06E', '#A6C97B', '#77B6DA', '#9B7ACB']
@@ -116,6 +104,12 @@ export default function OverviewPage() {
   }, [state.sales, state.products])
 
   const avgBasket = stats.completed.length ? stats.netSales / stats.completed.length : 0
+  const highestDailySales = Math.max(...stats.weeklySales.map((day) => day.amount), 1)
+  const categoryGradient = stats.categorySales.reduce((gradient, category, index) => {
+    const start = stats.categorySales.slice(0, index).reduce((total, item) => total + item.value, 0)
+    const end = start + category.value
+    return `${gradient}${gradient ? ', ' : ''}${category.color} ${start}% ${end}%`
+  }, '')
 
   return (
     <div className="reference-dashboard">
@@ -190,23 +184,15 @@ export default function OverviewPage() {
           </div>
           <div className="sales-chart">
             {stats.weeklyTotal === 0 && <div className="chart-empty-note">No completed sales in the last 7 days.</div>}
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={stats.weeklySales} margin={{ top: 10, right: 8, left: -18, bottom: 0 }}>
-                <CartesianGrid vertical={false} stroke="rgba(120, 108, 92, 0.14)" strokeDasharray="3 4" />
-                <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#625B70', fontWeight: 600 }} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#81798A' }} tickFormatter={(value) => `${value / 1000}k`} />
-                <Tooltip
-                  cursor={{ fill: 'rgba(154, 116, 206, 0.08)' }}
-                  contentStyle={{ borderRadius: 12, border: 'none', boxShadow: '0 6px 18px rgba(70,50,90,0.14)', fontSize: 12 }}
-                  formatter={(value) => [`GH₵ ${Number(value).toLocaleString()}`, 'Sales']}
-                />
-                <Bar dataKey="amount" radius={[9, 9, 9, 9]} maxBarSize={48}>
-                  {stats.weeklySales.map((item, index) => (
-                    <Cell key={item.day} fill={barPalette[index]} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+            <div className="overview-bars" aria-label="Sales over the last seven days">
+              {stats.weeklySales.map((item, index) => (
+                <div key={item.day} className="overview-bars__item" title={`${item.day}: GH₵ ${item.amount.toLocaleString()}`}>
+                  <span className="overview-bars__value">GH₵ {item.amount.toLocaleString()}</span>
+                  <i style={{ height: `${Math.max((item.amount / highestDailySales) * 100, item.amount ? 4 : 1)}%`, background: barPalette[index] }} />
+                  <b>{item.day}</b>
+                </div>
+              ))}
+            </div>
           </div>
         </article>
 
@@ -218,28 +204,7 @@ export default function OverviewPage() {
             </button>
           </div>
           <div className="category-chart">
-            <div className="category-donut">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={stats.categorySales}
-                    dataKey="value"
-                    nameKey="name"
-                    innerRadius="58%"
-                    outerRadius="94%"
-                    paddingAngle={2}
-                  >
-                    {stats.categorySales.map((item) => (
-                      <Cell key={item.name} fill={item.color} stroke="none" />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    contentStyle={{ borderRadius: 12, border: 'none', boxShadow: '0 6px 18px rgba(70,50,90,0.14)', fontSize: 12 }}
-                    formatter={(value) => [`${value}%`, 'Share']}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
+            <div className="category-donut overview-donut" style={{ background: `conic-gradient(${categoryGradient || '#eee 0% 100%'})` }} role="img" aria-label="Category stock value distribution" />
             <div className="category-legend">
               {stats.categorySales.map((item) => (
                 <div key={item.name}>

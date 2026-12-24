@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { useNavigate, useParams, useLocation } from 'react-router-dom'
 import {
   ArrowUpRight,
@@ -31,11 +31,11 @@ import {
   normalizeBarcode,
 } from '../utils/barcode'
 import ProductThumb from '../components/ProductThumb'
-import BarcodeSvg from '../components/BarcodeSvg'
-import BarcodePrintDialog from '../components/BarcodePrintDialog'
 import { makeLabelItem, type LabelItem } from '../utils/barcodeLabels'
 
 const PAGE_SIZE = 20
+const BarcodePrintDialog = lazy(() => import('../components/BarcodePrintDialog'))
+const BarcodeSvg = lazy(() => import('../components/BarcodeSvg'))
 
 export default function ProductManagementPage() {
   const [state, setState] = useState(loadState)
@@ -355,12 +355,12 @@ export default function ProductManagementPage() {
       )}
 
       {printItems && (
-        <BarcodePrintDialog
+        <Suspense fallback={null}><BarcodePrintDialog
           items={printItems}
           storeName={state.store.name}
           title="Print product barcode label"
           onClose={() => setPrintItems(null)}
-        />
+        /></Suspense>
       )}
     </div>
   )
@@ -616,7 +616,9 @@ function ProductForm({
                 {code && !conflicts.length && scannable && (
                   <div className="u-barcode-preview-card">
                     <div className="u-barcode-preview-canvas">
-                      <BarcodeSvg value={code} barHeight={52} fontSize={15} />
+                      <Suspense fallback={<div className="u-barcode-preview-placeholder">Preparing barcode preview…</div>}>
+                        <BarcodeSvg value={code} barHeight={52} fontSize={15} />
+                      </Suspense>
                     </div>
                     <div className="u-barcode-preview-meta">
                       <div>
@@ -738,12 +740,12 @@ function ProductForm({
       </form>
 
       {printOpen && product && originalVariant && (
-        <BarcodePrintDialog
+        <Suspense fallback={null}><BarcodePrintDialog
           items={[makeLabelItem(product, originalVariant)]}
           storeName={storeName}
           title="Print product barcode label"
           onClose={() => setPrintOpen(false)}
-        />
+        /></Suspense>
       )}
     </div>
   )

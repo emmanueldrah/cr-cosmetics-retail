@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArrowUpRight,
@@ -16,7 +16,6 @@ import {
 } from 'lucide-react'
 import ProductThumb from '../components/ProductThumb'
 import BarcodeSvg from '../components/BarcodeSvg'
-import BarcodePrintDialog from '../components/BarcodePrintDialog'
 import { makeLabelItem, type LabelItem } from '../utils/barcodeLabels'
 import { loadState, updateState } from '../services/storage'
 import type { Product, ProductVariant } from '../types/domain'
@@ -30,6 +29,7 @@ import {
 } from '../utils/barcode'
 
 const PAGE_SIZE = 20
+const BarcodePrintDialog = lazy(() => import('../components/BarcodePrintDialog'))
 
 type FilterId = 'all' | 'missing' | 'ready' | 'issues'
 
@@ -554,11 +554,11 @@ export default function BarcodeStudioPage() {
       </section>
 
       {printItems && (
-        <BarcodePrintDialog
+        <Suspense fallback={null}><BarcodePrintDialog
           items={printItems}
           storeName={state.store.name}
           onClose={() => setPrintItems(null)}
-        />
+        /></Suspense>
       )}
 
       {confirmGenerate && (
