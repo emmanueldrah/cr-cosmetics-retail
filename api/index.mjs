@@ -11,7 +11,24 @@ const AVATAR_MAX_LENGTH = 900_000
 const ADMIN_ROLES = new Set(['Owner', 'Super Admin', 'Administrator'])
 const MANAGER_ROLES = new Set(['Owner', 'Super Admin', 'Administrator', 'Manager'])
 const ROLES = new Set(['Owner', 'Super Admin', 'Administrator', 'Manager', 'Cashier', 'Beauty Consultant', 'Inventory Staff', 'Accountant'])
-const WRITE_ROLES = new Set(ROLES)
+const FINANCIAL_ROLES = new Set([...MANAGER_ROLES, 'Accountant'])
+const POS_ROLES = new Set([...MANAGER_ROLES, 'Cashier', 'Beauty Consultant'])
+const STATE_ARRAY_FIELDS = ['cart', 'heldSales', 'products', 'customers', 'sales', 'purchaseOrders', 'suppliers', 'inventoryMovements', 'syncQueue', 'staff', 'auditLogs', 'notifications', 'shifts', 'promoCodes']
+const FULL_STATE_FIELDS = new Set(STATE_ARRAY_FIELDS)
+const STATE_READ_FIELDS = {
+  Manager: new Set(STATE_ARRAY_FIELDS.filter((field) => field !== 'staff' && field !== 'auditLogs')),
+  Cashier: new Set(['cart', 'heldSales', 'products']),
+  'Beauty Consultant': new Set(['cart', 'heldSales', 'products', 'customers']),
+  'Inventory Staff': new Set(['products', 'purchaseOrders', 'suppliers', 'inventoryMovements']),
+  Accountant: new Set(['products', 'customers', 'sales', 'purchaseOrders', 'suppliers']),
+}
+const STATE_WRITE_FIELDS = {
+  Manager: new Set(['cart', 'heldSales', 'products', 'customers', 'purchaseOrders', 'suppliers', 'inventoryMovements', 'notifications', 'shifts', 'promoCodes']),
+  Cashier: new Set(['cart', 'heldSales']),
+  'Beauty Consultant': new Set(['cart', 'heldSales', 'customers']),
+  'Inventory Staff': new Set(['products', 'purchaseOrders', 'suppliers', 'inventoryMovements']),
+  Accountant: new Set(),
+}
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 let sqlClient
 let schemaReady
@@ -475,19 +492,46 @@ async function currentUser(request, sql) {
 function stateForUser(payload, user) {
   const state = payload && typeof payload === 'object' ? structuredClone(payload) : null
   if (!state) return null
+  const readable = ADMIN_ROLES.has(user.role) ? FULL_STATE_FIELDS : STATE_READ_FIELDS[user.role] || new Set()
+  for (const field of STATE_ARRAY_FIELDS) {
+    if (!readable.has(field)) state[field] = []
+  }
+  if (user.role === 'Cashier' || user.role === 'Beauty Consultant') {
+    state.heldSales = state.heldSales.filter((sale) => sale && sale.cashier === user.name)
+  }
   state.user = publicUser(user)
   return state
 }
 
 function validateState(state) {
-  const requiredArrays = ['cart', 'heldSales', 'products', 'customers', 'sales', 'purchaseOrders', 'suppliers', 'inventoryMovements', 'syncQueue', 'staff', 'auditLogs', 'notifications', 'shifts', 'promoCodes']
-  return Boolean(state && typeof state === 'object' && Number.isInteger(state.version) && state.store && typeof state.store === 'object' && requiredArrays.every((key) => Array.isArray(state[key])))
+  return Boolean(state && typeof state === 'object' && Number.isInteger(state.version) && state.store && typeof state.store === 'object' && STATE_ARRAY_FIELDS.every((key) => Array.isArray(state[key])))
 }
 
 function sanitizeState(state, user) {
   const clean = structuredClone(state)
   clean.user = publicUser(user)
   return clean
+}
+
+function mergePermittedState(currentPayload, requestedState, user) {
+  const current = currentPayload && typeof currentPayload === 'object' ? structuredClone(currentPayload) : null
+  const writable = ADMIN_ROLES.has(user.role) ? FULL_STATE_FIELDS : STATE_WRITE_FIELDS[user.role] || new Set()
+  if (!writable.size) return null
+  if (ADMIN_ROLES.has(user.role)) return sanitizeState(requestedState, user)
+  if (!current) return null
+  for (const field of writable) {
+    if (field === 'heldSales' && (user.role === 'Cashier' || user.role === 'Beauty Consultant')) {
+      const others = (Array.isArray(current.heldSales) ? current.heldSales : []).filter((sale) => sale?.cashier !== user.name)
+      const own = (Array.isArray(requestedState.heldSales) ? requestedState.heldSales : [])
+        .filter((sale) => sale && typeof sale === 'object')
+        .map((sale) => ({ ...sale, cashier: user.name }))
+      current.heldSales = [...others, ...own]
+      continue
+    }
+    current[field] = structuredClone(requestedState[field])
+  }
+  current.user = publicUser(user)
+  return current
 }
 
 async function projectCatalog(sql, organizationId, state) {
@@ -767,6 +811,7 @@ async function handle(request, response) {
   }
 
   if (request.method === 'POST' && path === '/receipts/email') {
+    if (!POS_ROLES.has(user.role) && !FINANCIAL_ROLES.has(user.role)) return send(response, 403, { error: 'Your role cannot email sale receipts.' })
     if (!receiptEmailConfigured()) {
       return send(response, 503, { error: 'Email receipts are not configured yet. Add RESEND_API_KEY and RECEIPT_FROM_EMAIL to the server environment.', code: 'EMAIL_NOT_CONFIGURED' })
     }
@@ -783,6 +828,7 @@ async function handle(request, response) {
          FROM retail_sale_items i WHERE i.sale_id = s.id) AS items
       FROM retail_sales s
       WHERE s.organization_id = ${user.organization_id}
+        AND (${FINANCIAL_ROLES.has(user.role)} OR s.cashier_id = ${user.id})
         AND ((${saleId} <> '' AND s.id::text = ${saleId}) OR (${receiptNumber} <> '' AND s.receipt_number = ${receiptNumber}))
       LIMIT 1`
     if (!sale) return send(response, 404, { error: 'That sale receipt could not be found.' })
@@ -871,6 +917,7 @@ async function handle(request, response) {
   }
 
   if (request.method === 'GET' && path === '/sales') {
+    if (!FINANCIAL_ROLES.has(user.role)) return send(response, 403, { error: 'Your role cannot view store sales records.' })
     const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50))
     const cursor = url.searchParams.get('cursor') || null
     const rows = await sql`
@@ -930,6 +977,7 @@ async function handle(request, response) {
   }
 
   if (request.method === 'POST' && path === '/sales') {
+    if (!POS_ROLES.has(user.role)) return send(response, 403, { error: 'Your role cannot create POS sales.' })
     await enforceRateLimit(sql, { scope: 'sale-create', key: user.id, limit: 60, windowSeconds: 60 })
     const body = await readJson(request)
     const items = Array.isArray(body?.items) ? body.items.map((item) => ({ variant_id: String(item?.variantId || ''), quantity: Math.floor(Number(item?.quantity)) })).filter((item) => item.variant_id && item.quantity > 0) : []
@@ -1415,7 +1463,7 @@ async function handle(request, response) {
   if (request.method === 'GET' && path === '/state') {
     const [row] = await sql`SELECT revision, payload, updated_at FROM retail_workspace_state WHERE organization_id = ${user.organization_id}`
     const state = stateForUser(row?.payload, user)
-    if (state) {
+    if (state && canAdministerUsers(user)) {
       const staffRows = await sql`SELECT u.id, u.name, u.email, u.role, u.is_active,
           (SELECT count(*)::int FROM retail_sales s
             WHERE s.organization_id = u.organization_id AND s.cashier_id = u.id AND s.status = 'Completed') AS sales
@@ -1436,25 +1484,17 @@ async function handle(request, response) {
   }
 
   if (request.method === 'PUT' && path === '/state') {
-    if (!WRITE_ROLES.has(user.role)) return send(response, 403, { error: 'Your role cannot modify back-office state.' })
+    const writable = ADMIN_ROLES.has(user.role) ? FULL_STATE_FIELDS : STATE_WRITE_FIELDS[user.role] || new Set()
+    if (!writable.size) return send(response, 403, { error: 'Your role cannot modify this workspace state.' })
     await enforceRateLimit(sql, { scope: 'state-write', key: user.id, limit: 180, windowSeconds: 60 })
     const body = await readJson(request)
     if (!validateState(body?.state)) return send(response, 400, { error: 'The state payload is invalid.' })
     const expectedRevision = Number(request.headers['if-match'])
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) return send(response, 428, { error: 'An If-Match revision is required.' })
-    let payload
-    if (user.role === 'Cashier') {
-      const rows = await sql`SELECT payload FROM retail_workspace_state WHERE organization_id = ${user.organization_id}`
-      if (!rows[0]) return send(response, 409, { error: 'The workspace has not been initialised yet. Ask an administrator to sign in first.' })
-      const current = typeof rows[0].payload === 'string' ? JSON.parse(rows[0].payload) : rows[0].payload
-      payload = structuredClone(current)
-      payload.cart = body.state.cart
-      payload.heldSales = body.state.heldSales
-      payload.notifications = body.state.notifications
-      payload.user = publicUser(user)
-    } else {
-      payload = sanitizeState(body.state, user)
-    }
+    const existing = await sql`SELECT payload FROM retail_workspace_state WHERE organization_id = ${user.organization_id}`
+    const current = existing[0]?.payload && typeof existing[0].payload === 'string' ? JSON.parse(existing[0].payload) : existing[0]?.payload
+    const payload = mergePermittedState(current, body.state, user)
+    if (!payload) return send(response, 409, { error: 'The workspace has not been initialised yet. Ask an administrator to sign in first.' })
     const rows = await sql`INSERT INTO retail_workspace_state (organization_id, revision, payload, updated_at, updated_by)
       VALUES (${user.organization_id}, 1, ${JSON.stringify(payload)}::jsonb, now(), ${user.id})
       ON CONFLICT (organization_id) DO UPDATE SET
@@ -1465,7 +1505,7 @@ async function handle(request, response) {
       WHERE retail_workspace_state.revision = ${expectedRevision}
       RETURNING revision, updated_at`
     if (!rows[0]) return send(response, 409, { error: 'This record changed elsewhere. Refresh and try again.' })
-    if (user.role !== 'Cashier') await projectCatalog(sql, user.organization_id, payload)
+    if (writable.has('products')) await projectCatalog(sql, user.organization_id, payload)
     return send(response, 200, { revision: Number(rows[0].revision), updatedAt: rows[0].updated_at })
   }
 
