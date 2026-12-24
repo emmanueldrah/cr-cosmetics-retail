@@ -15,6 +15,7 @@ coverage
 .env
 .env.*
 !.env.example
+.vercel
 data/*.sqlite
 data/*.sqlite-shm
 data/*.sqlite-wal

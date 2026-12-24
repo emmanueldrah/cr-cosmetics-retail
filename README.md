@@ -19,7 +19,7 @@ Every browser starts signed out. There are no deployed default passwords or PINs
 
 Create the initial administrator by setting `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (at least 14 unique characters), and optionally `BOOTSTRAP_ADMIN_NAME` in Vercel before the first deployment. The function creates this account only if the database has no users. Remove `BOOTSTRAP_ADMIN_PASSWORD` after first successful sign-in.
 
-Cashier PIN login remains disabled. Cashier accounts use the secure standard sign-in and complete sales through an atomic server-side stock transaction.
+Cashier PIN login remains disabled. Cashier accounts use the secure standard sign-in and complete sales through an atomic server-side stock transaction. Profile details, workspace preferences, and password changes are saved through authenticated server endpoints; profile photo uploads remain disabled until object storage is configured.
 
 ## Main routes
 

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { CheckCircle2, Eye, EyeOff, KeyRound, LogOut, Save, ShieldCheck, SlidersHorizontal, Trash2, UserRound } from 'lucide-react'
-import { loadState, removeProfileAvatar, setCurrentUser, updateCurrentUserProfile, uploadProfileAvatar } from '../services/storage'
+import { loadState, removeProfileAvatar, saveCurrentUserProfile, setCurrentUser, uploadProfileAvatar } from '../services/storage'
 
 type Section = 'account' | 'security' | 'preferences'
 type Notice = { kind: 'success' | 'error'; message: string }
@@ -42,33 +42,54 @@ export default function ProfilePage() {
 
   const activity = useMemo(() => user ? state.auditLogs.filter((entry) => entry.actor === user.name).slice(0, 5) : [], [state.auditLogs, user])
 
-  const saveAccount = (event: React.FormEvent) => {
+  async function saveAccount(event: React.FormEvent) {
     event.preventDefault()
     const name = account.name.trim()
     const email = account.email.trim().toLowerCase()
     if (!name) return setNotice({ kind: 'error', message: 'Enter the name that should appear on receipts and activity records.' })
     if (!email) return setNotice({ kind: 'error', message: 'Enter an email address for this account.' })
     if (state.staff.some((member) => member.id !== user?.id && member.email.trim().toLowerCase() === email)) return setNotice({ kind: 'error', message: 'That email address already belongs to another staff account.' })
-    updateCurrentUserProfile({ name, email, jobTitle: account.jobTitle.trim() || undefined, phone: account.phone.trim() || undefined, bio: account.bio.trim() || undefined }, 'Profile details updated')
-    setNotice({ kind: 'success', message: 'Your profile details have been saved.' })
+    try {
+      await saveCurrentUserProfile({ name, email, jobTitle: account.jobTitle.trim() || null, phone: account.phone.trim() || null, bio: account.bio.trim() || null }, 'Profile details updated')
+      setNotice({ kind: 'success', message: 'Your profile details have been saved.' })
+    } catch (error) {
+      setNotice({ kind: 'error', message: error instanceof Error ? error.message : 'The profile could not be saved.' })
+    }
   }
 
-  const savePassword = (event: React.FormEvent) => {
+  async function savePassword(event: React.FormEvent) {
     event.preventDefault()
-    setPassword({ current: '', next: '', confirm: '' })
-    setNotice({ kind: 'error', message: 'Password changes are not enabled yet. An administrator must provision secure staff credentials server-side.' })
+    if (password.next !== password.confirm) return setNotice({ kind: 'error', message: 'The new passwords do not match.' })
+    if (password.next.length < 14) return setNotice({ kind: 'error', message: 'New passwords must contain at least 14 characters.' })
+    try {
+      const response = await fetch('/api/profile/password', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ currentPassword: password.current, newPassword: password.next }),
+      })
+      const payload = await response.json().catch(() => null) as { error?: string } | null
+      if (!response.ok) throw new Error(payload?.error || 'The password could not be updated.')
+      setPassword({ current: '', next: '', confirm: '' })
+      setNotice({ kind: 'success', message: 'Your sign-in password has been updated.' })
+    } catch (error) {
+      setNotice({ kind: 'error', message: error instanceof Error ? error.message : 'The password could not be updated.' })
+    }
   }
 
   const savePin = (event: React.FormEvent) => {
     event.preventDefault()
     setPin({ next: '', confirm: '' })
-    setNotice({ kind: 'error', message: 'Cashier PINs are disabled until server-side POS transaction endpoints are enabled.' })
+    setNotice({ kind: 'error', message: 'Cashier PIN sign-in is disabled. Sign in with your email and password instead.' })
   }
 
-  const savePreferences = (event: React.FormEvent) => {
+  async function savePreferences(event: React.FormEvent) {
     event.preventDefault()
-    updateCurrentUserProfile(preferences, 'Profile preferences updated')
-    setNotice({ kind: 'success', message: 'Your workspace preferences have been saved.' })
+    try {
+      await saveCurrentUserProfile(preferences, 'Profile preferences updated')
+      setNotice({ kind: 'success', message: 'Your workspace preferences have been saved.' })
+    } catch (error) {
+      setNotice({ kind: 'error', message: error instanceof Error ? error.message : 'The preferences could not be saved.' })
+    }
   }
 
   const changePhoto = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -127,7 +148,7 @@ export default function ProfilePage() {
           <footer><button className="profile-v2__primary" type="submit"><Save size={15} /> Save changes</button></footer>
         </form>}
         {section === 'security' && <div className="profile-v2__stack">
-          <form className="profile-v2__card" onSubmit={savePassword}><div className="profile-v2__heading"><div><h3>Sign-in password</h3><p>Use a password of at least eight characters for this local account.</p></div><KeyRound size={22} /></div><div className="profile-v2__fields"><label className="span-2">Current password<div className="profile-v2__secret"><input required type={showPassword ? 'text' : 'password'} value={password.current} onChange={(event) => setPassword({ ...password, current: event.target.value })} /><button type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label="Show or hide password">{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label><label>New password<input required minLength={8} type={showPassword ? 'text' : 'password'} value={password.next} onChange={(event) => setPassword({ ...password, next: event.target.value })} /></label><label>Confirm new password<input required minLength={8} type={showPassword ? 'text' : 'password'} value={password.confirm} onChange={(event) => setPassword({ ...password, confirm: event.target.value })} /></label></div><footer><button className="profile-v2__primary" type="submit"><Save size={15} /> Update password</button></footer></form>
+          <form className="profile-v2__card" onSubmit={savePassword}><div className="profile-v2__heading"><div><h3>Sign-in password</h3><p>Use a password of at least 14 characters for this account.</p></div><KeyRound size={22} /></div><div className="profile-v2__fields"><label className="span-2">Current password<div className="profile-v2__secret"><input required type={showPassword ? 'text' : 'password'} value={password.current} onChange={(event) => setPassword({ ...password, current: event.target.value })} /><button type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label="Show or hide password">{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label><label>New password<input required minLength={14} type={showPassword ? 'text' : 'password'} value={password.next} onChange={(event) => setPassword({ ...password, next: event.target.value })} /></label><label>Confirm new password<input required minLength={14} type={showPassword ? 'text' : 'password'} value={password.confirm} onChange={(event) => setPassword({ ...password, confirm: event.target.value })} /></label></div><footer><button className="profile-v2__primary" type="submit"><Save size={15} /> Update password</button></footer></form>
           <form className="profile-v2__card" onSubmit={savePin}><div className="profile-v2__heading"><div><h3>POS access PIN</h3><p>Set a separate six-digit PIN for fast register access.</p></div><ShieldCheck size={22} /></div><div className="profile-v2__fields"><label>New six-digit PIN<input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} type="password" value={pin.next} onChange={(event) => setPin({ ...pin, next: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></label><label>Confirm PIN<input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} type="password" value={pin.confirm} onChange={(event) => setPin({ ...pin, confirm: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></label></div><footer><button className="profile-v2__primary" type="submit"><Save size={15} /> Update POS PIN</button></footer></form>
         </div>}
         {section === 'preferences' && <form className="profile-v2__card" onSubmit={savePreferences}><div className="profile-v2__heading"><div><h3>Workspace preferences</h3><p>These choices follow your account on this shared terminal.</p></div></div><label className="profile-v2__select">Open after sign-in<select value={preferences.defaultRoute} onChange={(event) => setPreferences({ ...preferences, defaultRoute: event.target.value as '/app/overview' | '/pos' })}><option value="/app/overview">Shop overview</option><option value="/pos">Point of sale</option></select></label><label className="profile-v2__toggle"><span><strong>Compact sidebar</strong><small>Start with a narrower navigation rail.</small></span><input type="checkbox" checked={preferences.compactSidebar} onChange={(event) => setPreferences({ ...preferences, compactSidebar: event.target.checked })} /></label><label className="profile-v2__toggle"><span><strong>Low-stock alerts</strong><small>Show stock threshold warnings in your notification list.</small></span><input type="checkbox" checked={preferences.notifyLowStock} onChange={(event) => setPreferences({ ...preferences, notifyLowStock: event.target.checked })} /></label><label className="profile-v2__toggle"><span><strong>Sales alerts</strong><small>Show sale-completion updates in your notification list.</small></span><input type="checkbox" checked={preferences.notifySales} onChange={(event) => setPreferences({ ...preferences, notifySales: event.target.checked })} /></label><footer><button className="profile-v2__primary" type="submit"><Save size={15} /> Save preferences</button></footer></form>}

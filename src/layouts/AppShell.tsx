@@ -33,9 +33,9 @@ import {
   loadState,
   markAllNotificationsRead,
   markNotificationRead,
+  saveCurrentUserProfile,
   setCurrentUser,
   syncPendingTransactions,
-  updateCurrentUserProfile,
 } from '../services/storage'
 
 interface NavItem {
@@ -404,7 +404,7 @@ export default function AppShell() {
               onClick={() => {
                 const next = !collapsed
                 setCollapsed(next)
-                updateCurrentUserProfile({ compactSidebar: next }, 'Sidebar preference updated')
+                void saveCurrentUserProfile({ compactSidebar: next }, 'Sidebar preference updated').catch(() => {})
               }}
               aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
               title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}

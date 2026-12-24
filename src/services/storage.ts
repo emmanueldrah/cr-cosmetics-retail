@@ -34,6 +34,8 @@ let initialization: Promise<void> | undefined
 let seedState: AppState | undefined
 let cachedState: AppState | undefined
 let backendStatus: 'unknown' | 'available' | 'unavailable' = 'unknown'
+let onlineListenerAttached = false
+let saleInProgress = false
 
 async function loadSeedState(): Promise<AppState> {
   if (!seedState) {
@@ -115,6 +117,10 @@ function scheduleRemoteWrite(delay = 180) {
 
 async function flushRemoteWrite() {
   if (remoteWriteInFlight || !remoteWritePending) return
+  if (saleInProgress) {
+    scheduleRemoteWrite(120)
+    return
+  }
   if (backendStatus !== 'available') {
     remoteWritePending = false
     return
@@ -128,7 +134,7 @@ async function flushRemoteWrite() {
       method: 'PUT',
       headers: { 'content-type': 'application/json', 'if-match': String(localRevision) },
       body: JSON.stringify({ state: loadState() }),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(10000),
     })
     if (response.status === 404 || response.status === 405 || response.status === 501) {
       backendStatus = 'unavailable'
@@ -166,15 +172,49 @@ async function hydrateLocalState() {
   cachedState = structuredClone(EMPTY_STATE)
 }
 
+type CatalogItem = { variantId: string; stock: number; retailPrice: number; active: boolean }
+
+async function fetchAllCatalog(): Promise<CatalogItem[]> {
+  const items: CatalogItem[] = []
+  let cursor = ''
+  for (let page = 0; page < 20; page += 1) {
+    const query = `/api/catalog?limit=250${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+    const response = await fetch(query, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) })
+    if (!response.ok) throw new Error(`Catalogue request failed (${response.status}).`)
+    const payload = await response.json() as { items?: CatalogItem[]; nextCursor?: string | null }
+    if (Array.isArray(payload.items)) items.push(...payload.items)
+    if (!payload.nextCursor) return items
+    cursor = payload.nextCursor
+  }
+  return items
+}
+
 async function hydrateReadModels(state: AppState): Promise<AppState> {
   try {
-    const [catalogResponse, salesResponse] = await Promise.all([
-      fetch('/api/catalog?limit=250', { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) }),
-      fetch('/api/sales?limit=100', { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) }),
+    const [catalog, sales] = await Promise.all([
+      fetchAllCatalog(),
+      fetch('/api/sales?limit=100', { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) }).then(async (response) => {
+        if (!response.ok) throw new Error(`Sales request failed (${response.status}).`)
+        return await response.json() as { items?: Sale[] }
+      }),
     ])
-    const catalog = catalogResponse.ok ? await catalogResponse.json() as { items?: Array<{ variantId: string; stock: number; retailPrice: number; active: boolean }> } : null
-    const sales = salesResponse.ok ? await salesResponse.json() as { items?: Array<Omit<Sale, 'items'>> } : null
-    const catalogById = new Map((catalog?.items || []).map((item) => [item.variantId, item]))
+    const catalogById = new Map(catalog.map((item) => [item.variantId, item]))
+    const localById = new Map(state.sales.map((sale) => [sale.id, sale]))
+    const remoteSales = (sales.items || []).map((sale) => {
+      const local = localById.get(sale.id)
+      const remoteItems = Array.isArray(sale.items) ? sale.items : []
+      const localItems = Array.isArray(local?.items) ? local.items : []
+      return {
+        ...sale,
+        ...(local || {}),
+        items: remoteItems.length ? remoteItems : localItems,
+      } as Sale
+    })
+    const remoteIds = new Set(remoteSales.map((sale) => sale.id))
+    const mergedSales = [
+      ...remoteSales,
+      ...state.sales.filter((sale) => !remoteIds.has(sale.id)),
+    ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     return {
       ...state,
       products: state.products.map((product) => ({
@@ -184,14 +224,14 @@ async function hydrateReadModels(state: AppState): Promise<AppState> {
           return remote ? { ...variant, stock: remote.stock, retailPrice: remote.retailPrice } : variant
         }),
       })),
-      sales: (sales?.items || []).map((sale) => ({ ...sale, items: [] })),
+      sales: mergedSales,
     }
   } catch {
     return state
   }
 }
 
-export function initializeStorage(): Promise<void> {
+export function initializeStorage(force = false): Promise<void> {
   if (initialization) return initialization
   try {
     localStorage.removeItem('cr-cosmetics-app-v1')
@@ -204,11 +244,19 @@ export function initializeStorage(): Promise<void> {
   const startingChangeVersion = localChangeVersion
   initialization = (async () => {
     if (!API_SYNC_ENABLED) return hydrateLocalState()
-    window.addEventListener('online', () => queueRemoteWrite())
+    const authOnlyRoute = window.location.pathname === '/login' || window.location.pathname === '/cashier-login'
+    if (authOnlyRoute && !force) {
+      await hydrateLocalState()
+      return
+    }
+    if (!onlineListenerAttached) {
+      onlineListenerAttached = true
+      window.addEventListener('online', () => queueRemoteWrite())
+    }
     try {
       const response = await fetch(API_STATE_URL, {
         headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(2000),
+        signal: AbortSignal.timeout(8000),
       })
       const contentType = response.headers.get('content-type') || ''
       if (!response.ok || !contentType.includes('application/json')) {
@@ -249,7 +297,7 @@ export function initializeStorage(): Promise<void> {
 /** Re-hydrate the in-memory store after an authenticated session is created. */
 export async function refreshStorage() {
   initialization = undefined
-  await initializeStorage()
+  await initializeStorage(true)
   return loadState()
 }
 
@@ -358,29 +406,49 @@ export function completeSale(sale: Omit<Sale, 'id' | 'receiptNumber' | 'status' 
 /** Completes a sale through Neon. Price and stock are calculated atomically by
  * the database; the browser never decides whether stock is available. */
 export async function completeSaleRemote(sale: Omit<Sale, 'id' | 'receiptNumber' | 'status' | 'syncStatus'>): Promise<AppState> {
-  const response = await fetch('/api/sales', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ items: sale.items, customerName: sale.customerName, discount: sale.discount, tax: sale.tax, payment: sale.payment }),
-  })
-  const payload = await response.json().catch(() => null) as {
-    error?: string
-    sale?: Omit<Sale, 'items'>
-    stock?: Array<{ variantId: string; stock: number }>
-  } | null
-  if (!response.ok || !payload?.sale || !payload.stock) throw new Error(payload?.error || 'The sale could not be completed.')
-  const quantities = new Map(payload.stock.map((entry) => [entry.variantId, entry.stock]))
-  const next: AppState = {
-    ...loadState(),
-    products: loadState().products.map((product) => ({
-      ...product,
-      variants: product.variants.map((variant) => quantities.has(variant.id) ? { ...variant, stock: quantities.get(variant.id)! } : variant),
-    })),
-    sales: [{ ...payload.sale, items: sale.items }, ...loadState().sales],
-    cart: [],
+  saleInProgress = true
+  try {
+    // Cancel a debounced cart write and let any in-flight state write finish
+    // first, so the sale and the state snapshot never race on the revision.
+    if (remoteWriteTimer) {
+      clearTimeout(remoteWriteTimer)
+      remoteWriteTimer = undefined
+    }
+    remoteWritePending = false
+    while (remoteWriteInFlight) await new Promise((resolve) => setTimeout(resolve, 20))
+    const response = await fetch('/api/sales', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ items: sale.items, customerName: sale.customerName, discount: sale.discount, tax: sale.tax, payment: sale.payment }),
+      signal: AbortSignal.timeout(15000),
+    })
+    const payload = await response.json().catch(() => null) as {
+      error?: string
+      sale?: Omit<Sale, 'items'>
+      stock?: Array<{ variantId: string; stock: number }>
+      revision?: number
+    } | null
+    if (!response.ok || !payload?.sale || !payload.stock) throw new Error(payload?.error || 'The sale could not be completed.')
+    if (typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)) localRevision = payload.revision
+    const quantities = new Map(payload.stock.map((entry) => [entry.variantId, entry.stock]))
+    const current = loadState()
+    const next: AppState = {
+      ...current,
+      products: current.products.map((product) => ({
+        ...product,
+        variants: product.variants.map((variant) => quantities.has(variant.id) ? { ...variant, stock: quantities.get(variant.id)! } : variant),
+      })),
+      sales: [{ ...payload.sale, items: sale.items }, ...current.sales],
+      cart: [],
+    }
+    writeLocalState(next)
+    localChangeVersion += 1
+    localDirty = true
+    return next
+  } finally {
+    saleInProgress = false
+    if (localDirty) queueRemoteWrite()
   }
-  writeLocalState(next)
-  return next
 }
 
 export function addInventoryMovement(
@@ -488,6 +556,32 @@ export function updateCurrentUserProfile(patch: Partial<User>, actionLabel = 'Pr
       auditLogs: [auditEntry, ...s.auditLogs],
     }
   })
+}
+
+export type ProfilePatch = {
+  name?: string
+  email?: string
+  jobTitle?: string | null
+  phone?: string | null
+  bio?: string | null
+  defaultRoute?: '/app/overview' | '/pos'
+  compactSidebar?: boolean
+  notifyLowStock?: boolean
+  notifySales?: boolean
+}
+
+/** Persists account details and workspace preferences in Neon, then updates memory. */
+export async function saveCurrentUserProfile(patch: ProfilePatch, actionLabel = 'Profile updated'): Promise<User> {
+  const response = await fetch('/api/profile', {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+    signal: AbortSignal.timeout(10000),
+  })
+  const payload = await response.json().catch(() => null) as { error?: string; user?: User } | null
+  if (!response.ok || !payload?.user) throw new Error(payload?.error || 'The profile could not be saved.')
+  updateCurrentUserProfile(payload.user, actionLabel)
+  return payload.user
 }
 
 /**

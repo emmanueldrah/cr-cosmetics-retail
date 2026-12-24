@@ -115,19 +115,23 @@ export default function POSPage() {
       setScanMessage('Scan or enter a barcode, SKU, or product name.')
       return
     }
-    const match = state.products
+    const anyMatch = state.products
       .flatMap((product) => product.variants.map((variant) => ({ product, variant })))
       .find(({ variant }) => variant.barcode.trim().toLowerCase() === value || variant.sku.toLowerCase() === value)
-    if (match) {
-      if (match.variant.stock === 0) {
-        setScanMessage(`${match.product.name} is out of stock.`)
+    if (anyMatch) {
+      if (anyMatch.product.status === 'Inactive') {
+        setScanMessage(`${anyMatch.product.name} is inactive and cannot be sold.`)
         return
       }
-      add(match.product, match.variant)
+      if (anyMatch.variant.stock === 0) {
+        setScanMessage(`${anyMatch.product.name} is out of stock.`)
+        return
+      }
+      add(anyMatch.product, anyMatch.variant)
       setQuery('')
       return
     }
-    const productMatch = state.products.find((p) => p.name.toLowerCase().includes(value) || p.brand.toLowerCase().includes(value))
+    const productMatch = state.products.find((p) => p.status === 'Active' && (p.name.toLowerCase().includes(value) || p.brand.toLowerCase().includes(value)))
     const variant = productMatch?.variants.find((item) => item.stock > 0)
     if (productMatch && variant) {
       add(productMatch, variant)
