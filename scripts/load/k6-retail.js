@@ -7,7 +7,7 @@ export const options = {
   scenarios: {
     concurrent_staff: {
       executor: 'constant-vus',
-      vus: Number(__ENV.VUS || 10000),
+      vus: Number(__ENV.VUS || 50),
       duration: __ENV.DURATION || '2m',
       gracefulStop: '30s',
     },

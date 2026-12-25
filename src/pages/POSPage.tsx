@@ -22,6 +22,7 @@ import { loadState, saveCart, holdCart, completeSaleRemote } from '../services/s
 import type { CartLine, Product } from '../types/domain'
 import ProductThumb from '../components/ProductThumb'
 import { canAccessPath } from '../access'
+import { currentCurrencySymbol } from '../utils/currency'
 
 const POS_LIMIT = 48
 
@@ -49,6 +50,7 @@ export default function POSPage() {
   const [reference, setReference] = useState('')
   const [offline, setOffline] = useState(!navigator.onLine)
   const [submittingSale, setSubmittingSale] = useState(false)
+  const currency = currentCurrencySymbol()
   const canViewReturns = canAccessPath(state.user?.role, '/pos/returns')
   const canViewInventory = canAccessPath(state.user?.role, '/app/inventory')
   const canViewReceipts = canAccessPath(state.user?.role, '/pos/sales')
@@ -155,7 +157,8 @@ export default function POSPage() {
 
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0)
   const total = cart.reduce((sum, line) => sum + line.price * line.quantity, 0)
-  const change = Math.max(0, (Number(received) || 0) - total)
+  const receivedNumber = Number(received)
+  const change = Number.isFinite(receivedNumber) ? Math.max(0, receivedNumber - total) : 0
 
   const confirm = async () => {
     if (submittingSale || offline) return
@@ -170,7 +173,7 @@ export default function POSPage() {
       discount: 0,
       tax: 0,
       total,
-      payment: { method, amount: method === 'Cash' ? Number(received) || total : total, reference: reference || undefined },
+      payment: { method, amount: method === 'Cash' ? (Number.isFinite(receivedNumber) ? receivedNumber : total) : total, reference: reference || undefined },
     })
     setState(result)
     setComplete(true)
@@ -247,12 +250,12 @@ export default function POSPage() {
             {latest?.items.map((x) => (
               <div className="u-kv-row" style={{ padding: '4px 0' }} key={x.variantId}>
                 <span>{x.quantity} × {x.name}</span>
-                <b>GH₵ {(x.quantity * x.price).toFixed(2)}</b>
+                <b>{currency} {(x.quantity * x.price).toFixed(2)}</b>
               </div>
             ))}
             <div className="u-kv-row total" style={{ padding: '8px 0 0' }}>
               <span>Total paid</span>
-              <strong>GH₵ {(latest?.total || 0).toFixed(2)}</strong>
+              <strong>{currency} {(latest?.total || 0).toFixed(2)}</strong>
             </div>
             <footer>{state.store.receiptFooter}</footer>
           </div>
@@ -436,7 +439,7 @@ export default function POSPage() {
                             <small>{product.brand} · {selectedVariant?.name ?? 'Standard'}</small>
                           </span>
                           <span className="pos-card-foot">
-                            <b>GH₵ {selectedVariant?.retailPrice.toFixed(2) ?? '0.00'}</b>
+                            <b>{currency} {selectedVariant?.retailPrice.toFixed(2) ?? '0.00'}</b>
                             <small className={stockCls}>
                               {selectedVariant?.stock ? `${selectedVariant.stock} left` : 'Out'}
                             </small>
@@ -511,8 +514,8 @@ export default function POSPage() {
                       <small>{line.brand} · {line.variant}</small>
                     </div>
                     <div className="pos-cart-line-price">
-                      <strong>GH₵ {(line.price * line.quantity).toFixed(2)}</strong>
-                      <span>GH₵ {line.price.toFixed(2)} ea</span>
+                      <strong>{currency} {(line.price * line.quantity).toFixed(2)}</strong>
+                      <span>{currency} {line.price.toFixed(2)} ea</span>
                     </div>
                   </div>
                   <div className="pos-cart-line-bottom">
@@ -540,10 +543,10 @@ export default function POSPage() {
           </div>
 
           <div className="pos-totals">
-            <div><span>Subtotal</span><b>GH₵ {total.toFixed(2)}</b></div>
-            <div><span>Discount</span><b>GH₵ 0.00</b></div>
-            <div><span>Tax</span><b>GH₵ 0.00</b></div>
-            <div className="grand"><span>Grand total</span><strong>GH₵ {total.toFixed(2)}</strong></div>
+            <div><span>Subtotal</span><b>{currency} {total.toFixed(2)}</b></div>
+            <div><span>Discount</span><b>{currency} 0.00</b></div>
+            <div><span>Tax</span><b>{currency} 0.00</b></div>
+            <div className="grand"><span>Grand total</span><strong>{currency} {total.toFixed(2)}</strong></div>
           </div>
 
           <div className="pos-cart-actions">
@@ -561,7 +564,7 @@ export default function POSPage() {
               <Pause size={14} /> Hold
             </button>
             <button type="button" className="u-btn u-btn-primary" disabled={!cart.length} onClick={() => setPayment(true)}>
-              Charge GH₵ {total.toFixed(2)}
+              Charge {currency} {total.toFixed(2)}
             </button>
           </div>
         </aside>
@@ -582,7 +585,7 @@ export default function POSPage() {
 
             <div className="u-kv-row" style={{ background: 'var(--lilac-soft)', padding: '12px 15px', borderRadius: 14 }}>
               <span style={{ color: 'var(--lilac-deep)', fontWeight: 700 }}>Total due</span>
-              <strong style={{ color: 'var(--lilac-deep)', fontSize: 22 }}>GH₵ {total.toFixed(2)}</strong>
+              <strong style={{ color: 'var(--lilac-deep)', fontSize: 22 }}>{currency} {total.toFixed(2)}</strong>
             </div>
 
             <div className="u-pay-methods">
@@ -601,19 +604,19 @@ export default function POSPage() {
             {method === 'Cash' ? (
               <div className="u-form-stack">
                 <label className="u-field">
-                  Amount received (GH₵)
+                  Amount received ({currency})
                   <input className="u-input" value={received} onChange={(e) => setReceived(e.target.value)} inputMode="decimal" placeholder="0.00" />
                 </label>
                 <div className="u-quick-amounts">
                   {[50, 100, 200, 500].map((v) => (
                     <button key={v} type="button" className="u-btn u-btn-soft u-btn-sm" onClick={() => setReceived(String(v))}>
-                      GH₵ {v}
+                      {currency} {v}
                     </button>
                   ))}
                 </div>
                 <div className="u-kv-row" style={{ paddingBottom: 0 }}>
                   <span>Change due</span>
-                  <strong style={{ fontSize: 16 }}>GH₵ {change.toFixed(2)}</strong>
+                  <strong style={{ fontSize: 16 }}>{currency} {change.toFixed(2)}</strong>
                 </div>
               </div>
             ) : (
@@ -628,7 +631,7 @@ export default function POSPage() {
               <button
                 type="button"
                 className="u-btn u-btn-primary"
-                disabled={submittingSale || offline || (method === 'Cash' ? Number(received) < total : !reference.trim())}
+                disabled={submittingSale || offline || (method === 'Cash' ? !Number.isFinite(receivedNumber) || receivedNumber < total : !reference.trim())}
                 onClick={confirm}
               >
                 {offline ? 'Connection required' : submittingSale ? 'Completing…' : 'Confirm payment'}
@@ -687,7 +690,7 @@ export default function POSPage() {
                         {new Date(sale.createdAt).toLocaleString('en-GH')} · {sale.cashier}
                       </div>
                     </div>
-                    <strong className="u-money">GH₵ {sale.total.toFixed(2)}</strong>
+                    <strong className="u-money">{currency} {sale.total.toFixed(2)}</strong>
                   </button>
                 ))
               ) : (

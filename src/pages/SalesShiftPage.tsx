@@ -23,6 +23,7 @@ import type { PosShift } from '../types/domain'
 import { exportCsv } from '../utils/exportCsv'
 import ProductThumb from '../components/ProductThumb'
 import { canAccessPath } from '../access'
+import { currentCurrencySymbol } from '../utils/currency'
 
 function initials(name: string) {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((s) => s[0]?.toUpperCase() || '').join('') || 'CR'
@@ -33,6 +34,7 @@ export default function SalesShiftPage() {
   const params = useParams()
   const navigate = useNavigate()
   const [state] = useState(loadState)
+  const currency = currentCurrencySymbol()
   const canViewHeldSales = canAccessPath(state.user?.role, '/pos/held-sales')
   const canProcessReturns = canAccessPath(state.user?.role, '/pos/returns')
   const canCloseShift = canAccessPath(state.user?.role, '/pos/shift-close')
@@ -49,6 +51,7 @@ export default function SalesShiftPage() {
     cashier: s.cashier,
     customer: s.customerName || 'Guest customer',
     total: s.total,
+    refundAmount: Number(s.refundAmount) || 0,
     payment: s.payment.method,
     status: s.status,
   }))
@@ -60,9 +63,10 @@ export default function SalesShiftPage() {
     return matchesQuery && matchesPay && matchesStatus
   })
 
-  const totalValue = allSales.filter((s) => s.status === 'Completed').reduce((sum, s) => sum + s.total, 0)
-  const completedCount = allSales.filter((s) => s.status === 'Completed').length
-  const refundedCount = allSales.filter((s) => s.status === 'Refunded').length
+  const activeSales = allSales.filter((s) => s.status === 'Completed' || s.status === 'Partially refunded')
+  const totalValue = activeSales.reduce((sum, s) => sum + Math.max(0, s.total - s.refundAmount), 0)
+  const completedCount = activeSales.length
+  const refundedCount = allSales.filter((s) => s.status === 'Refunded' || s.status === 'Partially refunded').length
   const avgBasket = completedCount ? totalValue / completedCount : 0
 
   return (
@@ -161,6 +165,7 @@ export default function SalesShiftPage() {
         <select className="u-select" aria-label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
           <option>All statuses</option>
           <option>Completed</option>
+          <option>Partially refunded</option>
           <option>Refunded</option>
         </select>
       </div>
@@ -218,7 +223,7 @@ export default function SalesShiftPage() {
                       </span>
                     </td>
                     <td>
-                      <span className={`u-badge ${s.status === 'Completed' ? 'green' : 'amber'}`}>
+                      <span className={`u-badge ${s.status === 'Completed' ? 'green' : s.status === 'Partially refunded' ? 'lilac' : 'amber'}`}>
                         {s.status}
                       </span>
                     </td>
@@ -256,9 +261,9 @@ export default function SalesShiftPage() {
 
 function SaleDetailPage({ saleId }: { saleId: string }) {
   const navigate = useNavigate()
+  const currency = currentCurrencySymbol()
   const [state, setState] = useState(loadState)
   const sale = state.sales.find((s) => s.receiptNumber === saleId)
-  const [voided, setVoided] = useState(sale?.status === 'Refunded')
   const [refunding, setRefunding] = useState(false)
   const [refundError, setRefundError] = useState('')
   const canRefund = ['Owner', 'Super Admin', 'Administrator', 'Manager'].includes(state.user?.role || '')
@@ -284,9 +289,12 @@ function SaleDetailPage({ saleId }: { saleId: string }) {
 
   const items = sale.items
   const total = sale.total
+  const refunded = sale.status === 'Refunded'
+  const partiallyRefunded = sale.status === 'Partially refunded'
+  const canRefundMore = sale.status === 'Completed' || partiallyRefunded
 
   const refund = async () => {
-    if (voided || refunding) return
+    if (!canRefundMore || refunding) return
     setRefunding(true)
     setRefundError('')
     try {
@@ -297,7 +305,6 @@ function SaleDetailPage({ saleId }: { saleId: string }) {
         reason: 'Refund from receipt',
         refundMethod: 'Original payment',
       })
-      setVoided(true)
       setState(loadState())
     } catch (error) {
       setRefundError(error instanceof Error ? error.message : 'The refund could not be completed.')
@@ -317,8 +324,8 @@ function SaleDetailPage({ saleId }: { saleId: string }) {
             <Printer size={15} /> Reprint receipt
           </button>
           {canRefund && (
-            <button type="button" className="u-btn u-btn-danger" disabled={voided || refunding} onClick={() => void refund()}>
-              <RotateCcw size={15} /> {voided ? 'Refunded' : refunding ? 'Refunding…' : 'Issue refund'}
+            <button type="button" className="u-btn u-btn-danger" disabled={!canRefundMore || refunding} onClick={() => void refund()}>
+              <RotateCcw size={15} /> {refunded ? 'Refunded' : refunding ? 'Refunding…' : partiallyRefunded ? 'Refund remaining' : 'Issue refund'}
             </button>
           )}
         </div>
@@ -332,14 +339,14 @@ function SaleDetailPage({ saleId }: { saleId: string }) {
         </div>
         <div className="u-hero-chip">
           <span>Status</span>
-          <strong>{voided ? 'Refunded' : 'Paid in full'}</strong>
+          <strong>{refunded ? 'Refunded' : partiallyRefunded ? 'Partially refunded' : 'Paid in full'}</strong>
           <small>{sale.payment.method}</small>
         </div>
       </section>
 
-      {voided && (
+      {(refunded || partiallyRefunded) && (
         <div className="u-alert success">
-          <CheckCircle2 size={17} /> Refund completed. The receipt was updated and stock levels were reconciled.
+          <CheckCircle2 size={17} /> {refunded ? 'Refund completed.' : 'Partial refund recorded.'} The receipt was updated and stock levels were reconciled.
         </div>
       )}
       {refundError && (
@@ -377,12 +384,15 @@ function SaleDetailPage({ saleId }: { saleId: string }) {
               <h2>Payment summary</h2>
               <p>Receipt breakdown</p>
             </div>
-            <span className={`u-badge ${voided ? 'amber' : 'green'}`}>{voided ? 'Refunded' : 'Completed'}</span>
+            <span className={`u-badge ${refunded ? 'amber' : partiallyRefunded ? 'lilac' : 'green'}`}>{sale.status}</span>
           </div>
           <div className="u-kv-row"><span>Payment method</span><b>{sale.payment.method}</b></div>
           <div className="u-kv-row"><span>Customer</span><b>{sale.customerName || 'Guest customer'}</b></div>
           <div className="u-kv-row"><span>Cashier</span><b>{sale.cashier}</b></div>
-          <div className="u-kv-row total"><span>Total paid</span><strong>GH₵ {total.toFixed(2)}</strong></div>
+          <div className="u-kv-row total"><span>Total paid</span><strong>{currency} {total.toFixed(2)}</strong></div>
+          {Number(sale.refundAmount) > 0 && (
+            <div className="u-kv-row"><span>Refunded</span><b>{currency} {Number(sale.refundAmount).toFixed(2)}</b></div>
+          )}
         </aside>
       </div>
     </div>

@@ -19,6 +19,7 @@ export function LoginPage() {
   const [error, setError] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const notice = (location.state as { notice?: string } | null)?.notice
   const login = async (e: React.FormEvent) => {
     e.preventDefault()
     setLoading(true)
@@ -35,8 +36,9 @@ export function LoginPage() {
       }
       await refreshStorage()
       const user = loadState().user
+      if (!user) throw new Error('Signed in, but the workspace could not be loaded. Please try again.')
       const requested = (location.state as { from?: string } | null)?.from
-      navigate(postLoginDestination(requested, user?.role, user?.defaultRoute), { replace: true })
+      navigate(postLoginDestination(requested, user.role, user.defaultRoute), { replace: true })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to sign in.')
     } finally {
@@ -48,6 +50,7 @@ export function LoginPage() {
     <main className="login-main"><form className="login-card" onSubmit={login}>
       <div className="login-mobile-brand"><div className="brand-mark">CR</div><strong>CR Cosmetics</strong></div>
       <h2>Welcome back</h2><p className="muted">Sign in to manage CR Cosmetics</p>
+      {notice && <div className="form-alert" role="status">{notice}</div>}
       {error && <div className="form-alert" role="alert">{error}</div>}
       <label>Email address<input type="text" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required /></label>
       <label>Password<div className="password-field"><input type={show ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /><button type="button" onClick={() => setShow(!show)} aria-label={show ? 'Hide password' : 'Show password'}>{show ? <EyeOff size={18} /> : <Eye size={18} />}</button></div></label>
@@ -225,7 +228,8 @@ export function CashierLoginPage() {
       }
       await refreshStorage()
       const user = loadState().user
-      const destination = user?.defaultRoute === '/pos' && canAccessPath(user?.role, '/pos') ? '/pos' : defaultRouteForRole(user?.role)
+      if (!user) throw new Error('Signed in, but the workspace could not be loaded. Please try again.')
+      const destination = user.defaultRoute === '/pos' && canAccessPath(user.role, '/pos') ? '/pos' : defaultRouteForRole(user.role)
       setPin('')
       navigate(destination, { replace: true })
     } catch (reason) {

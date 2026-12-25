@@ -3,9 +3,11 @@ import { useNavigate } from 'react-router-dom'
 import { CheckCircle2, Pause, RotateCcw, Search, Sparkles } from 'lucide-react'
 import { loadState, refundSaleRemote } from '../services/storage'
 import ProductThumb from '../components/ProductThumb'
+import { currentCurrencySymbol } from '../utils/currency'
 
 export default function ReturnsPage() {
   const navigate = useNavigate()
+  const currency = currentCurrencySymbol()
   const [state, setState] = useState(loadState)
   const [query, setQuery] = useState(state.sales[0]?.receiptNumber || '')
   const [reason, setReason] = useState('Changed my mind')
@@ -17,28 +19,32 @@ export default function ReturnsPage() {
   const [refundError, setRefundError] = useState('')
 
   const sale = state.sales.find((s) => s.receiptNumber.toLowerCase().includes(query.trim().toLowerCase()))
+  const remainingFor = (item: { quantity: number; refundedQuantity?: number }) => (
+    Math.max(0, item.quantity - (Number(item.refundedQuantity) || 0))
+  )
+  const hasReturnableUnits = Boolean(sale && sale.status !== 'Refunded' && sale.items.some((item) => remainingFor(item) > 0))
 
   const selectedUnits = useMemo(() => {
     if (!sale) return 0
-    return sale.items.reduce((sum, item) => sum + Math.min(item.quantity, Math.max(0, returnQtyMap[item.variantId] ?? 0)), 0)
+    return sale.items.reduce((sum, item) => sum + Math.min(remainingFor(item), Math.max(0, returnQtyMap[item.variantId] ?? 0)), 0)
   }, [sale, returnQtyMap])
 
   const refundAmount = useMemo(() => {
     if (!sale) return 0
-    if (selectedUnits === 0) return sale.total
+    if (selectedUnits === 0) return Math.max(0, sale.total - (Number(sale.refundAmount) || 0))
     return sale.items.reduce((sum, item) => {
-      const qty = Math.min(item.quantity, Math.max(0, returnQtyMap[item.variantId] ?? 0))
+      const qty = Math.min(remainingFor(item), Math.max(0, returnQtyMap[item.variantId] ?? 0))
       return sum + qty * item.price
     }, 0)
   }, [sale, returnQtyMap, selectedUnits])
 
   const refund = async () => {
-    if (!sale || refunding) return
+    if (!sale || refunding || !hasReturnableUnits) return
     const isFullDefault = selectedUnits === 0
     const returnItems = sale.items
       .map((item) => ({
         ...item,
-        retQty: isFullDefault ? item.quantity : Math.min(item.quantity, Math.max(0, returnQtyMap[item.variantId] ?? 0)),
+        retQty: isFullDefault ? remainingFor(item) : Math.min(remainingFor(item), Math.max(0, returnQtyMap[item.variantId] ?? 0)),
       }))
       .filter((item) => item.retQty > 0)
     const unitsReturned = returnItems.reduce((sum, item) => sum + item.retQty, 0)
@@ -115,7 +121,7 @@ export default function ReturnsPage() {
             </span>
             <h3>Refund completed</h3>
             <p>
-              {completed.receipt} · GH₵ {completed.amount.toFixed(2)} refunded ({completed.units} unit
+              {completed.receipt} · {currency} {completed.amount.toFixed(2)} refunded ({completed.units} unit
               {completed.units === 1 ? '' : 's'}) to {refundMethod.toLowerCase()}
               {restockItems ? ' and returned to stock.' : '.'}
             </p>
@@ -132,10 +138,11 @@ export default function ReturnsPage() {
                 <h2>{sale.receiptNumber}</h2>
                 <p>{new Date(sale.createdAt).toLocaleString('en-GH')} · {sale.cashier}</p>
               </div>
-              <span className={`u-badge ${sale.status === 'Refunded' ? 'amber' : 'green'}`}>{sale.status}</span>
+              <span className={`u-badge ${sale.status === 'Refunded' ? 'amber' : sale.status === 'Partially refunded' ? 'lilac' : 'green'}`}>{sale.status}</span>
             </div>
             {sale.items.map((item, i) => {
               const productImage = state.products.find((product) => product.id === item.productId)?.image
+              const remaining = remainingFor(item)
               const qty = returnQtyMap[item.variantId] ?? 0
               return (
                 <div className="u-kv-row" key={item.variantId}>
@@ -143,7 +150,10 @@ export default function ReturnsPage() {
                     <ProductThumb src={productImage} alt={item.name} fallback={item.brand.slice(0, 2).toUpperCase()} tone={i % 5} />
                     <div>
                       <strong>{item.name}</strong>
-                      <small>{item.variant} · {item.quantity} purchased · GH₵ {item.price.toFixed(2)} ea</small>
+                      <small>
+                        {item.variant} · {item.quantity} purchased
+                        {item.refundedQuantity ? ` · ${item.refundedQuantity} returned` : ''} · {currency} {item.price.toFixed(2)} ea
+                      </small>
                     </div>
                   </div>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, fontWeight: 700, color: 'var(--muted)' }}>
@@ -153,10 +163,11 @@ export default function ReturnsPage() {
                       style={{ width: 68, height: 34 }}
                       type="number"
                       min={0}
-                      max={item.quantity}
-                      value={qty}
+                      max={remaining}
+                      value={remaining === 0 ? 0 : qty}
+                      disabled={remaining === 0}
                       onChange={(e) => {
-                        const next = Math.min(item.quantity, Math.max(0, Math.floor(Number(e.target.value) || 0)))
+                        const next = Math.min(remaining, Math.max(0, Math.floor(Number(e.target.value) || 0)))
                         setReturnQtyMap((prev) => ({ ...prev, [item.variantId]: next }))
                       }}
                     />
@@ -199,11 +210,11 @@ export default function ReturnsPage() {
             </div>
             <div className="u-kv-row total">
               <span>Refund amount</span>
-              <strong>GH₵ {refundAmount.toFixed(2)}</strong>
+              <strong>{currency} {refundAmount.toFixed(2)}</strong>
             </div>
             {refundError && <div className="u-alert warn" role="alert">{refundError}</div>}
-            <button type="button" className="u-btn u-btn-primary" onClick={() => void refund()} disabled={sale.status === 'Refunded' || refunding}>
-              {sale.status === 'Refunded' ? 'Already refunded' : refunding ? 'Processing refund…' : 'Confirm refund'}
+            <button type="button" className="u-btn u-btn-primary" onClick={() => void refund()} disabled={!hasReturnableUnits || refunding}>
+              {sale.status === 'Refunded' ? 'Already refunded' : !hasReturnableUnits ? 'Nothing left to return' : refunding ? 'Processing refund…' : 'Confirm refund'}
             </button>
           </aside>
         </div>

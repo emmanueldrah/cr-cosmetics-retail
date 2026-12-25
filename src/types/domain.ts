@@ -21,9 +21,9 @@ export interface User {
 export interface ProductVariant { id: string; name: string; sku: string; barcode: string; stock: number; retailPrice: number }
 export interface Product { id: string; name: string; brand: string; category: string; description: string; variants: ProductVariant[]; minStock: number; status: 'Active' | 'Inactive'; image?: string }
 export interface CartLine { productId: string; variantId: string; name: string; brand: string; variant: string; price: number; quantity: number }
-export interface SaleItem extends CartLine { lineTotal: number }
+export interface SaleItem extends CartLine { lineTotal: number; refundedQuantity?: number }
 export interface Payment { method: 'Cash' | 'Mobile Money' | 'Card' | 'Bank Transfer'; amount: number; reference?: string }
-export interface Sale { id: string; receiptNumber: string; createdAt: string; cashier: string; customerName?: string; items: SaleItem[]; subtotal: number; discount: number; tax: number; total: number; payment: Payment; status: 'Completed' | 'Refunded' | 'Voided'; syncStatus: 'Synced' | 'Pending' | 'Failed'; refundAmount?: number; refundReason?: string; refundMethod?: string; refundedAt?: string }
+export interface Sale { id: string; receiptNumber: string; createdAt: string; cashier: string; customerName?: string; items: SaleItem[]; subtotal: number; discount: number; tax: number; total: number; payment: Payment; status: 'Completed' | 'Partially refunded' | 'Refunded' | 'Voided'; syncStatus: 'Synced' | 'Pending' | 'Failed'; refundAmount?: number; refundReason?: string; refundMethod?: string; refundedAt?: string }
 export interface HeldSale { id: string; cashier: string; customerName?: string; note: string; heldAt: string; items: CartLine[]; total: number }
 export interface Customer { id: string; name: string; phone: string; email: string; loyalty: 'Gold' | 'Silver' | 'None'; purchases: number; lastPurchase: string; preference: string }
 export interface PurchaseOrder { id: string; number: string; supplier: string; createdAt: string; deliveryAt: string; total: number; paid: number; status: 'Draft' | 'Submitted' | 'Partially received' | 'Received' | 'Cancelled' }

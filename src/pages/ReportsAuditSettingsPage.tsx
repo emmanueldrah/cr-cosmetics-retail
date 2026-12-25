@@ -15,11 +15,12 @@ import {
   ShoppingBag,
   Sparkles,
   TrendingUp,
+  TriangleAlert,
   Users,
   Wifi,
   X,
 } from 'lucide-react'
-import { loadState, syncPendingTransactions, syncRemoteNow, updateState } from '../services/storage'
+import { getLastSyncError, loadState, syncPendingTransactions, syncRemoteNow, updateState } from '../services/storage'
 import { exportCsv } from '../utils/exportCsv'
 import ProductThumb from '../components/ProductThumb'
 
@@ -417,7 +418,7 @@ function SettingsPage() {
   const sampleProduct = initialState.products.find((product) => product.variants.length > 0)
   const sampleVariant = sampleProduct?.variants[0]
   const [saving, setSaving] = useState(false)
-  const [savedToast, setSavedToast] = useState('')
+  const [savedToast, setSavedToast] = useState<{ text: string; tone: 'success' | 'warn' } | null>(null)
   const [store, setStore] = useState(initialStore.name)
   const [address, setAddress] = useState(initialStore.address)
   const [phone, setPhone] = useState(initialStore.phone)
@@ -430,11 +431,13 @@ function SettingsPage() {
   const [pendingCount, setPendingCount] = useState(
     () => initialState.syncQueue.filter((event) => event.status === 'Pending').length,
   )
+  const [syncing, setSyncing] = useState(false)
 
-  const save = (e: React.FormEvent) => {
+  const save = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (saving) return
     setSaving(true)
-    setSavedToast('')
+    setSavedToast(null)
     updateState((s) => ({
       ...s,
       store: {
@@ -449,21 +452,52 @@ function SettingsPage() {
         autoSync,
       },
     }), true)
-    setTimeout(() => {
-      setSaving(false)
-      setSavedToast('Store preferences saved successfully.')
-    }, 260)
+    const saved = await syncRemoteNow()
+    setSaving(false)
+    setSavedToast(
+      saved
+        ? { text: 'Store preferences saved successfully.', tone: 'success' }
+        : {
+            text: getLastSyncError() || 'Store preferences were kept in this tab but could not be saved to Neon. Sync will retry automatically.',
+            tone: 'warn',
+          },
+    )
   }
 
   const runSyncNow = async () => {
-    const synced = syncPendingTransactions()
-    await syncRemoteNow()
-    setPendingCount(0)
-    setSavedToast(
-      synced > 0
-        ? `Synchronized ${synced} pending transaction${synced === 1 ? '' : 's'}.`
-        : 'Workspace changes are synchronized with Neon.',
-    )
+    if (syncing) return
+    setSyncing(true)
+    setSavedToast(null)
+    try {
+      const flushed = await syncRemoteNow()
+      if (!flushed) {
+        setSavedToast({
+          text: getLastSyncError() || 'Sync did not complete. Check your connection and try again.',
+          tone: 'warn',
+        })
+        return
+      }
+      const synced = syncPendingTransactions()
+      if (synced > 0) {
+        const saved = await syncRemoteNow()
+        if (!saved) {
+          setSavedToast({
+            text: getLastSyncError() || 'Pending transactions were updated locally but could not be saved to Neon.',
+            tone: 'warn',
+          })
+          return
+        }
+      }
+      setPendingCount(loadState().syncQueue.filter((event) => event.status === 'Pending').length)
+      setSavedToast({
+        text: synced > 0
+          ? `Synchronized ${synced} pending transaction${synced === 1 ? '' : 's'}.`
+          : 'Workspace changes are synchronized with Neon.',
+        tone: 'success',
+      })
+    } finally {
+      setSyncing(false)
+    }
   }
 
   const basePrice = sampleVariant?.retailPrice || 0
@@ -488,8 +522,8 @@ function SettingsPage() {
       </section>
 
       {savedToast && (
-        <div className="u-alert success">
-          <CheckCircle2 size={17} /> {savedToast}
+        <div className={`u-alert ${savedToast.tone}`} role={savedToast.tone === 'warn' ? 'alert' : 'status'}>
+          {savedToast.tone === 'warn' ? <TriangleAlert size={17} /> : <CheckCircle2 size={17} />} {savedToast.text}
         </div>
       )}
 
@@ -585,8 +619,8 @@ function SettingsPage() {
                   {pendingCount} transaction{pendingCount === 1 ? '' : 's'} waiting
                 </div>
               </div>
-              <button type="button" className="u-btn u-btn-soft u-btn-sm" onClick={() => void runSyncNow()}>
-                <RefreshCw size={14} /> Sync now
+              <button type="button" className="u-btn u-btn-soft u-btn-sm" disabled={syncing} onClick={() => void runSyncNow()}>
+                <RefreshCw size={14} /> {syncing ? 'Syncing…' : 'Sync now'}
               </button>
             </div>
           </section>

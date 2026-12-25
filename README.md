@@ -4,7 +4,7 @@ Retail point-of-sale, catalogue, barcode-label printing, and store operations fo
 
 ## Local UI development
 
-Requirements: Node.js 20 or newer.
+Requirements: Node.js 22.12 or newer (Node.js 24 LTS recommended).
 
 ```powershell
 npm install
@@ -47,17 +47,18 @@ Until `RESEND_API_KEY` and `RECEIPT_FROM_EMAIL` are configured, the receipt moda
 
 ## Production data and authentication
 
-The browser holds state only in memory. Vercel Functions authenticate requests with a secure, HTTP-only session cookie and persist the store snapshot in Neon. Every write uses a revision check to prevent silent last-write-wins overwrites.
+The browser holds state only in memory. Vercel Functions authenticate requests with a secure, HTTP-only session cookie and persist the store snapshot in Neon. Every write uses a revision check to prevent silent last-write-wins overwrites; transient network or server failures retry automatically with backoff, and expired sessions return the browser to sign-in.
 
 Set these Vercel environment variables for **Production**, **Preview**, and **Development** as appropriate:
 
 - `DATABASE_URL`: Neon pooled/serverless connection string with TLS.
+- `APP_URL`: public HTTPS origin used to build password-reset links (optional on Vercel, where the project production/preview URL is used automatically).
 - `BOOTSTRAP_ADMIN_EMAIL`: initial administrator email.
 - `BOOTSTRAP_ADMIN_PASSWORD`: unique 14+ character initial password; remove after bootstrap.
 - `BOOTSTRAP_ADMIN_NAME`: optional initial administrator display name.
 - `BOOTSTRAP_ORGANIZATION_NAME`: optional initial organization name.
-- `RESEND_API_KEY`: optional Resend API key for emailed receipts.
-- `RECEIPT_FROM_EMAIL`: optional verified sender for emailed receipts.
+- `RESEND_API_KEY`: optional Resend API key for emailed receipts and password resets.
+- `RECEIPT_FROM_EMAIL`: optional verified sender for emailed receipts and password resets.
 - `RECEIPT_REPLY_TO_EMAIL`: optional reply-to address for emailed receipts.
 
 Never prefix server secrets with `VITE_`; that would expose them to the browser. The API exposes normalized catalog and sales endpoints with atomic stock deduction, refunds, shift closing, cursor pagination, tenant isolation, and cross-instance Neon rate limits, alongside the authenticated workspace, profile, avatar, PIN, receipt email, and staff account APIs. Sessions use an HTTP-only, Secure, SameSite=Strict cookie, and PINs/passwords are stored only as scrypt hashes.
@@ -74,10 +75,12 @@ The Barcode Studio (`/app/barcodes`) and product print buttons support eight lab
 
 ```powershell
 npm run lint
+npm run typecheck
+npm run test
 npm run build
 ```
 
-The production bundle is created in `dist/`.
+`npm run check` runs lint, typecheck, tests, and the production build in sequence. Tests cover the API security/origin helpers, the Neon schema functions against an in-memory Postgres engine (`@electric-sql/pglite`), the Vercel Function HTTP flows (bootstrap, auth, workspace, sales/refunds, staff, and password reset), and the browser sync retry/conflict engine. The production bundle is created in `dist/`.
 
 ## Capacity verification
 
@@ -85,6 +88,6 @@ The Vercel/Neon architecture is designed for concurrent users, but capacity must
 
 ## Deployment (Vercel)
 
-`vercel.json` configures the Vite build, SPA and API rewrites, long-lived caching for hashed assets, and security headers. Deploy the repository with Vercel's build command `npm run build` and output directory `dist`.
+`vercel.json` configures the Vite build, SPA and API rewrites, immutable caching for hashed assets, no-store caching for API responses and HTML shells, and security headers. Deploy the repository with Vercel's build command `npm run build` and output directory `dist`. GitHub Actions runs lint, typecheck, tests, build, and a production dependency audit on pushes and pull requests.
 
 Do not commit `node_modules/`, `dist/`, environment files, or browser-test artifacts.

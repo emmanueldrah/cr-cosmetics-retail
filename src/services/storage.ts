@@ -2,6 +2,9 @@ import type { AppState, CartLine, HeldSale, Sale, StaffMember, StoreNotification
 
 const API_STATE_URL = '/api/state'
 const STATE_VERSION = 4
+const REMOTE_WRITE_DEBOUNCE_MS = 180
+const REMOTE_RETRY_BASE_MS = 1_000
+const REMOTE_RETRY_MAX_MS = 30_000
 // Neon/Vercel is the sole source of truth. State is kept in memory only between
 // requests so sales and credentials are never persisted in browser storage.
 const API_SYNC_ENABLED = true
@@ -28,8 +31,12 @@ let localRevision = 0
 let localChangeVersion = 0
 let localDirty = false
 let remoteWriteTimer: ReturnType<typeof setTimeout> | undefined
-let remoteWriteInFlight = false
+let remoteWriteInFlight: Promise<boolean> | undefined
 let remoteWritePending = false
+let remoteRetryCount = 0
+let remoteWriteError = ''
+let remoteForcePending = false
+let syncSession = 0
 let initialization: Promise<void> | undefined
 let seedState: AppState | undefined
 let cachedState: AppState | undefined
@@ -108,7 +115,7 @@ function writeLocalState(state: AppState) {
   window.dispatchEvent(new CustomEvent('cr-state-change', { detail: state }))
 }
 
-function scheduleRemoteWrite(delay = 180) {
+function scheduleRemoteWrite(delay = REMOTE_WRITE_DEBOUNCE_MS) {
   if (remoteWriteTimer) clearTimeout(remoteWriteTimer)
   remoteWriteTimer = setTimeout(() => {
     remoteWriteTimer = undefined
@@ -116,21 +123,31 @@ function scheduleRemoteWrite(delay = 180) {
   }, delay)
 }
 
-async function flushRemoteWrite() {
-  if (remoteWriteInFlight || !remoteWritePending) return
-  if (saleInProgress) {
-    scheduleRemoteWrite(120)
-    return
+function reportSyncError(message: string, retrying: boolean) {
+  const changed = remoteWriteError !== message
+  remoteWriteError = message
+  if (!retrying || changed) {
+    window.dispatchEvent(new CustomEvent('cr-sync-error', { detail: { message, retrying } }))
   }
-  if (backendStatus !== 'available') {
-    remoteWritePending = false
-    return
-  }
-  if (loadState().store?.autoSync === false && !forceRemoteSync) return
+}
+
+function clearSyncError() {
+  const hadError = Boolean(remoteWriteError)
+  remoteWriteError = ''
+  if (hadError) window.dispatchEvent(new CustomEvent('cr-sync-restored'))
+}
+
+function scheduleRemoteRetry() {
+  const delay = Math.min(REMOTE_RETRY_MAX_MS, REMOTE_RETRY_BASE_MS * 2 ** Math.min(remoteRetryCount, 5))
+  remoteRetryCount += 1
+  scheduleRemoteWrite(delay)
+}
+
+async function performRemoteWrite(): Promise<boolean> {
   remoteWritePending = false
-  remoteWriteInFlight = true
+  const session = syncSession
+  const stale = () => session !== syncSession
   const writeVersion = localChangeVersion
-  let succeeded = false
   try {
     const response = await fetch(API_STATE_URL, {
       method: 'PUT',
@@ -138,52 +155,173 @@ async function flushRemoteWrite() {
       body: JSON.stringify({ state: loadState() }),
       signal: AbortSignal.timeout(10000),
     })
+    if (stale()) return false
     if (response.status === 404 || response.status === 405 || response.status === 501) {
       backendStatus = 'unavailable'
-      return
+      remoteForcePending = false
+      reportSyncError('Cloud saving is not available on this deployment.', false)
+      return false
+    }
+    if (response.status === 401) {
+      // The session has expired. Stop retrying and let the shell return to sign-in.
+      remoteWritePending = false
+      localDirty = false
+      remoteRetryCount = 0
+      remoteForcePending = false
+      clearSyncError()
+      window.dispatchEvent(new CustomEvent('cr-auth-expired'))
+      return false
     }
     if (response.status === 409) {
       // The database is authoritative. Replace the in-memory snapshot rather
       // than continuing with an ambiguous, stale state.
+      remoteWritePending = false
+      remoteRetryCount = 0
+      remoteForcePending = false
+      clearSyncError()
       initialization = undefined
       await refreshStorage()
+      if (stale()) return false
       window.dispatchEvent(new CustomEvent('cr-sync-conflict'))
-      return
+      return false
     }
-    if (!response.ok) throw new Error(`Backend save failed (${response.status}).`)
-    const result = (await response.json()) as { revision?: number }
-    const revision = Number(result.revision)
-    if (Number.isSafeInteger(revision)) localRevision = revision
-    if (localChangeVersion === writeVersion) localDirty = false
-    succeeded = true
+    if (response.status === 403) {
+      remoteWritePending = false
+      remoteRetryCount = 0
+      remoteForcePending = false
+      reportSyncError('Your account permissions changed. The workspace was refreshed from Neon.', false)
+      initialization = undefined
+      await refreshStorage()
+      return false
+    }
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null) as { error?: string } | null
+      if (stale()) return false
+      const message = payload?.error || `Backend save failed (${response.status}).`
+      const retryable = response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500
+      if (retryable) {
+        remoteWritePending = true
+        reportSyncError(message, true)
+        scheduleRemoteRetry()
+      } else {
+        remoteWritePending = false
+        remoteRetryCount = 0
+        remoteForcePending = false
+        reportSyncError(message, false)
+      }
+      return false
+    }
+    let result: { revision?: number } | null = null
+    try {
+      result = await response.json() as { revision?: number }
+    } catch {
+      result = null
+    }
+    if (stale()) return false
+    const revision = Number(result?.revision)
+    if (!Number.isSafeInteger(revision) || revision < 0) {
+      // The write succeeded, but the revision was unreadable; re-sync safely.
+      remoteRetryCount = 0
+      remoteForcePending = false
+      clearSyncError()
+      initialization = undefined
+      await refreshStorage()
+      return true
+    }
+    localRevision = revision
+    if (localChangeVersion === writeVersion) {
+      localDirty = false
+      remoteForcePending = false
+    }
     forceRemoteSync = false
+    remoteRetryCount = 0
+    clearSyncError()
+    return true
   } catch {
+    if (stale()) return false
     remoteWritePending = true
-  } finally {
-    remoteWriteInFlight = false
-    if (succeeded && remoteWritePending) scheduleRemoteWrite(0)
+    reportSyncError(
+      typeof navigator !== 'undefined' && navigator.onLine === false
+        ? 'You are offline. Changes will retry automatically when the connection returns.'
+        : 'Cloud sync failed. Retrying automatically.',
+      true,
+    )
+    scheduleRemoteRetry()
+    return false
   }
+}
+
+function flushRemoteWrite(): Promise<boolean> {
+  if (remoteWriteInFlight) return remoteWriteInFlight
+  if (!remoteWritePending) return Promise.resolve(true)
+  if (saleInProgress) {
+    scheduleRemoteWrite(120)
+    return Promise.resolve(false)
+  }
+  if (backendStatus !== 'available') return Promise.resolve(false)
+  if (loadState().store?.autoSync === false && !forceRemoteSync && !remoteForcePending) return Promise.resolve(false)
+  if (remoteWriteTimer) {
+    clearTimeout(remoteWriteTimer)
+    remoteWriteTimer = undefined
+  }
+  const run = performRemoteWrite().finally(() => {
+    remoteWriteInFlight = undefined
+    if (
+      remoteWritePending
+      && backendStatus === 'available'
+      && !saleInProgress
+      && !remoteWriteTimer
+      && (loadState().store?.autoSync !== false || forceRemoteSync || remoteForcePending)
+    ) {
+      scheduleRemoteWrite(0)
+    }
+  })
+  remoteWriteInFlight = run
+  return run
 }
 
 function queueRemoteWrite(force = false) {
   if (backendStatus !== 'available' || !localDirty) return
   remoteWritePending = true
-  if (force) forceRemoteSync = true
-  if (loadState().store?.autoSync === false && !forceRemoteSync) return
+  if (force) {
+    forceRemoteSync = true
+    remoteForcePending = true
+  }
+  if (loadState().store?.autoSync === false && !forceRemoteSync && !remoteForcePending) return
   scheduleRemoteWrite()
 }
 
-/** Forces a pending workspace write to flush even when automatic sync is off. */
-export async function syncRemoteNow(): Promise<void> {
-  if (backendStatus !== 'available' || !localDirty) return
+/**
+ * Forces pending workspace writes to flush even when automatic sync is off.
+ * Resolves false when the API is unavailable or the save did not complete.
+ */
+export async function syncRemoteNow(): Promise<boolean> {
+  if (backendStatus !== 'available') return false
   forceRemoteSync = true
-  remoteWritePending = true
-  if (remoteWriteTimer) {
-    clearTimeout(remoteWriteTimer)
-    remoteWriteTimer = undefined
+  try {
+    if (remoteWriteInFlight) {
+      const ok = await remoteWriteInFlight.catch(() => false)
+      if (!ok && !(remoteWritePending && backendStatus === 'available')) return false
+    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (!localDirty && !remoteWritePending) return true
+      if (remoteWriteTimer) {
+        clearTimeout(remoteWriteTimer)
+        remoteWriteTimer = undefined
+      }
+      remoteWritePending = true
+      const ok = await flushRemoteWrite()
+      if (!ok) return false
+      if (!localDirty && !remoteWritePending) return true
+    }
+    return !localDirty && !remoteWritePending
+  } finally {
+    forceRemoteSync = false
   }
-  await flushRemoteWrite()
-  forceRemoteSync = false
+}
+
+export function getLastSyncError() {
+  return remoteWriteError
 }
 
 async function hydrateLocalState() {
@@ -262,20 +400,27 @@ export function initializeStorage(force = false): Promise<void> {
   const startingChangeVersion = localChangeVersion
   initialization = (async () => {
     if (!API_SYNC_ENABLED) return hydrateLocalState()
-    const authOnlyRoute = window.location.pathname === '/login' || window.location.pathname === '/cashier-login'
+    const authOnlyRoute = ['/login', '/cashier-login', '/forgot-password', '/reset-password'].includes(window.location.pathname)
     if (authOnlyRoute && !force) {
       await hydrateLocalState()
       return
     }
     if (!onlineListenerAttached) {
       onlineListenerAttached = true
-      window.addEventListener('online', () => queueRemoteWrite())
+      window.addEventListener('online', () => {
+        if (backendStatus === 'available') queueRemoteWrite()
+        else if (backendStatus === 'unavailable') void refreshStorage().catch(() => {})
+      })
     }
     try {
       const response = await fetch(API_STATE_URL, {
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(8000),
       })
+      if (response.status === 401 && cachedState?.user) {
+        cachedState = { ...cachedState, user: null }
+        window.dispatchEvent(new CustomEvent('cr-auth-expired'))
+      }
       const contentType = response.headers.get('content-type') || ''
       if (!response.ok || !contentType.includes('application/json')) {
         throw new Error(`Backend unavailable (${response.status}).`)
@@ -319,7 +464,11 @@ export function initializeStorage(force = false): Promise<void> {
       }
     } catch {
       backendStatus = 'unavailable'
-      await hydrateLocalState()
+      if (cachedState?.user) {
+        reportSyncError('Cloud sync is unavailable. Changes cannot be saved until the connection returns.', false)
+      } else {
+        await hydrateLocalState()
+      }
     }
   })()
   return initialization
@@ -561,9 +710,20 @@ export function addInventoryMovement(
 
 export function setCurrentUser(user: AppState['user']) {
   if (!user) {
-    cachedState = { ...loadState(), user: null }
+    // Signing out abandons anything that has not been confirmed by the server.
+    syncSession += 1
+    localDirty = false
+    remoteWritePending = false
+    remoteRetryCount = 0
+    remoteForcePending = false
+    if (remoteWriteTimer) {
+      clearTimeout(remoteWriteTimer)
+      remoteWriteTimer = undefined
+    }
+    clearSyncError()
+    cachedState = structuredClone(EMPTY_STATE)
     window.dispatchEvent(new CustomEvent('cr-state-change', { detail: cachedState }))
-    void fetch('/api/auth/logout', { method: 'POST' })
+    void fetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
     return
   }
   cachedState = { ...loadState(), user }
@@ -721,6 +881,7 @@ export async function refundSaleRemote(input: RefundInput): Promise<{ refundAmou
     error?: string
     refundAmount?: number
     unitsReturned?: number
+    status?: string
     stock?: Array<{ variantId: string; stock: number }>
     revision?: number
   } | null
@@ -747,14 +908,16 @@ export async function closeShiftRemote(input: { countedCash: number; notes?: str
   if (!response.ok || !payload?.shift) throw new Error(payload?.error || 'The shift could not be closed.')
   if (typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)) localRevision = payload.revision
   const closed = payload.shift
-  updateState((s) => {
-    const exists = s.shifts.some((entry) => entry.id === closed.id)
-    return {
-      ...s,
-      shifts: exists ? s.shifts.map((entry) => (entry.id === closed.id ? closed : entry)) : [closed, ...s.shifts],
-      auditLogs: payload.auditLog ? [payload.auditLog, ...s.auditLogs].slice(0, 500) : s.auditLogs,
-    }
-  })
+  const current = loadState()
+  const exists = current.shifts.some((entry) => entry.id === closed.id)
+  const next: AppState = {
+    ...current,
+    shifts: exists ? current.shifts.map((entry) => (entry.id === closed.id ? closed : entry)) : [closed, ...current.shifts],
+    auditLogs: payload.auditLog ? [payload.auditLog, ...current.auditLogs].slice(0, 500) : current.auditLogs,
+  }
+  // The API already committed this shift and audit entry to the workspace, so
+  // update memory without queuing a redundant write that could clobber newer data.
+  writeLocalState(next)
   return { shift: closed, reportNumber: payload.reportNumber || closed.reportNumber || '' }
 }
 

@@ -27,9 +27,11 @@ import {
   PanelLeftOpen,
   Barcode,
   UserRound,
+  TriangleAlert,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import {
+  getLastSyncError,
   loadState,
   markAllNotificationsRead,
   markNotificationRead,
@@ -118,7 +120,10 @@ export default function AppShell() {
   const [collapsed, setCollapsed] = useState(() => Boolean(loadState().user?.compactSidebar))
   const [mobileOpen, setMobileOpen] = useState(false)
   const [syncOpen, setSyncOpen] = useState(false)
-  const [syncMessage, setSyncMessage] = useState('')
+  const [syncMessage, setSyncMessage] = useState<{ text: string; tone: 'success' | 'warn' } | null>(null)
+  const [syncError, setSyncError] = useState(() => getLastSyncError())
+  const [syncRetrying, setSyncRetrying] = useState(false)
+  const [syncing, setSyncing] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [globalQuery, setGlobalQuery] = useState('')
   const [searchFocused, setSearchFocused] = useState(false)
@@ -137,20 +142,45 @@ export default function AppShell() {
       if (next.user) setCollapsed(Boolean(next.user.compactSidebar))
     }
     const onSyncConflict = () => {
-      setSyncMessage('Another authorized user saved changes first. This view was refreshed from Neon; review your work before continuing.')
+      setSyncMessage({
+        text: 'Another authorized user saved changes first. This view was refreshed from Neon; review your work before continuing.',
+        tone: 'warn',
+      })
       setSyncOpen(true)
+    }
+    const onSyncError = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string; retrying?: boolean }>).detail
+      setSyncError(detail?.message || 'Cloud sync failed. Changes will retry automatically.')
+      setSyncRetrying(Boolean(detail?.retrying))
+    }
+    const onSyncRestored = () => {
+      setSyncError('')
+      setSyncRetrying(false)
+    }
+    const onAuthExpired = () => {
+      setCurrentUser(null)
+      navigate('/login', {
+        replace: true,
+        state: { notice: 'Your session expired. Sign in again to continue.' },
+      })
     }
     window.addEventListener('online', syncOnline)
     window.addEventListener('offline', syncOnline)
     window.addEventListener('cr-state-change', onStateChange)
     window.addEventListener('cr-sync-conflict', onSyncConflict)
+    window.addEventListener('cr-sync-error', onSyncError)
+    window.addEventListener('cr-sync-restored', onSyncRestored)
+    window.addEventListener('cr-auth-expired', onAuthExpired)
     return () => {
       window.removeEventListener('online', syncOnline)
       window.removeEventListener('offline', syncOnline)
       window.removeEventListener('cr-state-change', onStateChange)
       window.removeEventListener('cr-sync-conflict', onSyncConflict)
+      window.removeEventListener('cr-sync-error', onSyncError)
+      window.removeEventListener('cr-sync-restored', onSyncRestored)
+      window.removeEventListener('cr-auth-expired', onAuthExpired)
     }
-  }, [])
+  }, [navigate])
 
   useEffect(() => {
     const onClickOutside = (event: MouseEvent) => {
@@ -254,6 +284,41 @@ export default function AppShell() {
   const signOut = () => {
     setCurrentUser(null)
     navigate('/login')
+  }
+
+  const runSyncNow = async () => {
+    if (syncing) return
+    setSyncing(true)
+    setSyncMessage(null)
+    try {
+      const flushed = await syncRemoteNow()
+      if (!flushed) {
+        setSyncMessage({
+          text: getLastSyncError() || 'Cloud sync did not complete. Check your connection and try again.',
+          tone: 'warn',
+        })
+        return
+      }
+      const count = syncPendingTransactions(userName)
+      if (count > 0) {
+        const saved = await syncRemoteNow()
+        if (!saved) {
+          setSyncMessage({
+            text: getLastSyncError() || 'Pending transactions were updated locally but could not be saved to Neon.',
+            tone: 'warn',
+          })
+          return
+        }
+      }
+      setSyncMessage({
+        text: count > 0
+          ? `Synchronized ${count} pending transaction${count === 1 ? '' : 's'}.`
+          : 'All cloud records are already up to date.',
+        tone: 'success',
+      })
+    } finally {
+      setSyncing(false)
+    }
   }
 
   const salesTotal = appState.sales
@@ -484,13 +549,13 @@ export default function AppShell() {
 
             <button
               type="button"
-              className={`u-sync-pill ${offline ? 'is-offline' : ''}`}
+              className={`u-sync-pill ${offline || syncError ? 'is-offline' : ''}`}
               onClick={() => setSyncOpen(true)}
               aria-label="Synchronization status"
               title="View synchronization status"
             >
-              {offline ? <WifiOff size={15} /> : <Wifi size={15} />}
-              <span>{offline ? 'Offline' : 'Online'}</span>
+              {offline ? <WifiOff size={15} /> : syncError ? <TriangleAlert size={15} /> : <Wifi size={15} />}
+              <span>{offline ? 'Offline' : syncError ? (syncRetrying ? 'Retrying' : 'Sync issue') : 'Online'}</span>
             </button>
 
             <div className="u-notif-wrap" ref={notifRef}>
@@ -611,7 +676,7 @@ export default function AppShell() {
             <div className="u-sync-drawer-head">
               <div>
                 <span className="u-eyebrow">Synchronization</span>
-                <h2>{offline ? 'Connection unavailable' : 'Cloud workspace synchronized'}</h2>
+                <h2>{offline ? 'Connection unavailable' : syncError ? 'Cloud sync needs attention' : 'Cloud workspace synchronized'}</h2>
               </div>
               <button
                 type="button"
@@ -624,12 +689,24 @@ export default function AppShell() {
             </div>
 
             <div className="u-sync-summary">
-              <CheckCircle2 size={22} />
+              {offline || syncError ? <TriangleAlert size={22} /> : <CheckCircle2 size={22} />}
               <div>
-                <strong>{offline ? 'Edits cannot be saved until the connection returns' : 'Neon workspace is up to date'}</strong>
+                <strong>
+                  {offline
+                    ? 'Edits cannot be saved until the connection returns'
+                    : syncError
+                      ? (syncRetrying ? 'Retrying cloud sync automatically' : 'Last cloud sync did not complete')
+                      : 'Neon workspace is up to date'}
+                </strong>
                 <span>{pendingSyncCount} pending · {appState.store.name}</span>
               </div>
             </div>
+
+            {syncError && (
+              <div className="u-alert warn" role="alert" style={{ marginBottom: 12 }}>
+                <TriangleAlert size={15} /> {syncError}
+              </div>
+            )}
 
             <div className="u-sync-block">
               <h3>Pending transactions</h3>
@@ -656,23 +733,14 @@ export default function AppShell() {
             <button
               type="button"
               className="u-btn u-btn-primary u-sync-btn"
-              onClick={() => {
-                void (async () => {
-                  const count = syncPendingTransactions(userName)
-                  await syncRemoteNow()
-                  setSyncMessage(
-                    count > 0
-                      ? `Synchronized ${count} pending transaction${count === 1 ? '' : 's'}.`
-                      : 'All cloud records are already up to date.',
-                  )
-                })()
-              }}
+              disabled={syncing}
+              onClick={() => void runSyncNow()}
             >
-              <RefreshCw size={16} /> Sync now
+              <RefreshCw size={16} /> {syncing ? 'Syncing…' : 'Sync now'}
             </button>
             {syncMessage && (
-              <div className="u-alert success" style={{ marginTop: 8 }}>
-                <CheckCircle2 size={15} /> {syncMessage}
+              <div className={`u-alert ${syncMessage.tone}`} style={{ marginTop: 8 }} role={syncMessage.tone === 'warn' ? 'alert' : 'status'}>
+                {syncMessage.tone === 'warn' ? <TriangleAlert size={15} /> : <CheckCircle2 size={15} />} {syncMessage.text}
               </div>
             )}
           </aside>
